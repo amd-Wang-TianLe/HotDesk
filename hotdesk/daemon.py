@@ -127,6 +127,8 @@ class Daemon:
         self.paused: dict = {}                        # (job key, card) -> handle of the held processes (see pause.py)
         self.t_fast = self.t_act = self.t_cpu = self.t_ping = self.t_extmem = self.t_floor = 0.0
         self.mem_file = {c["gpu_id"]: f"/sys/class/drm/renderD{c['render_minor']}/device/mem_info_vram_used" for c in self.cards}
+        paths = list(self.mem_file.values())             # several entries on one device (a card split into partitions):
+        self.mem_shared = {c for c, f in self.mem_file.items() if paths.count(f) > 1}   # its memory counter cannot be told apart
         self.mem_floor: dict = {}                     # card -> least memory in use that no live process accounts for
         self.drain: dict = {}                         # card -> since when we wait for a departed job's memory to come back
         self.avail_empty = 0                          # what the driver reports as free on an empty card
@@ -179,7 +181,7 @@ class Daemon:
             job = self.recog.identify(pid)
             if job is None:
                 return None
-            if len(self.cache) > 50000:
+            if len(self.cache) > 10000:
                 self.cache.clear()
             self.cache[(pid, start)] = job
             self.jobroot[job.key] = job.root.pid
@@ -361,11 +363,16 @@ class Daemon:
     def unaccounted(self, card: int):
         """Memory in use on the card that no live process accounts for: a fixed base - plus, for a
         moment, the memory of a job that has just gone and that the driver is still clearing."""
+        if card in self.mem_shared:
+            return None
         try:
             with open(self.mem_file[card]) as f:
-                over = int(f.read()) - kfd.card_vram_by_processes(card)
+                used = int(f.read())
         except (OSError, ValueError, KeyError):
             return None
+        # What live processes hold. A process that has just exited keeps its driver records for a
+        # moment while its memory is being cleared: that memory is exactly what we are waiting for.
+        over = used - sum(v for pid, v in kfd.card_vram(card).items() if pid not in self.recent_dead and kfd.running(pid))
         self.mem_floor[card] = min(self.mem_floor.get(card, over), over)
         return over
 

@@ -1,0 +1,45 @@
+# How it works
+
+[← back to the README](../README.md)
+
+```
+ process in a container             kernel                       HotDesk on the host (3 processes)
+ ──────────────────────             ──────                       ─────────────────────────────────
+ x = torch.arange(n, device=0)
+   └─ ioctl(/dev/kfd, create queue) ─▶ filter matches: park ───▶ keeper   holds the notification fds,
+                                       (the filter was installed    │      hears "someone is at the gate"
+                                        by that one docker option)  ▼
+                                                                  daemon   works out which job and which
+                                       continue ◀──────────────            card; lets it through when it
+   ◀─ the call returns as usual                                            is its turn; takes cards back
+ reads card list / status in /sys ──▶ read-only view (answers  ◀─ viewer   one per container: card order,
+                                      depend on who reads)                 other agents' usage looks idle
+```
+
+- **The gate** is seccomp user notification. The profile is "allow everything, notify HotDesk on
+  five GPU-driver calls", installed by Docker / runc when the container starts. Computing itself
+  (launching kernels, waiting for results) makes no system calls, so once a job is on a card
+  there is no overhead at all.
+- **keeper** holds the containers' notification descriptors and passes parked calls on. Small,
+  with no policy in it. If it dies, the daemon hands its copies of the descriptors to a new one.
+- **daemon** holds all policy. It may be restarted at any time: parked calls are kept by the
+  keeper, and jobs already on a card are recognised from the driver's own records.
+- **viewer** lays a small read-only file system (FUSE) over the GPU directories of `/sys` in each
+  managed container. Small. If it dies, a new one lays the views again.
+
+On the container side one start option changes:
+
+```
+docker run --security-opt seccomp=/run/hotdesk/seccomp.json ...     # instead of seccomp=unconfined
+```
+
+## What it does (one table)
+
+| | |
+|---|---|
+| **Where jobs queue** | At the moment a program **first really uses a card** (creates a compute queue, or puts a large block of data on it). Importing, configuring and compiling before that never queue. If the card is taken, that one call waits; then it continues. The program only sees one call taking longer. |
+| **Which programs** | The rule is attached to the process by the kernel, so the language does not matter: Python (PyTorch ...), HIP C++, hand-written assembly kernels, prebuilt binaries loaded directly, 64-bit and 32-bit system calls all meet the same gate. |
+| **What a job is** | One command = one job (the whole process tree it starts, however many processes, sessions or background children). Different containers, different agents in one container, and commands issued in parallel by one agent are separate jobs. A card belongs to one job at a time. |
+| **Which cards** | Nothing is declared. A job occupies the cards it actually uses; each job is shown the card list with free cards first, so programs all written for "card 0" land on different cards. When cards run out it is first come, first served, and multi-card jobs cannot deadlock each other. |
+| **Asking about the cards** | Queries never queue. Cards used by other agents or containers look idle (utilisation, memory in use, power, clocks, process list); an agent sees its own jobs as they are. A program asking "how much memory is left" gets the amount it will find when it is on the card. |
+| **Long holders** | A job that keeps computing keeps its card. A job that holds a card but has done nothing on the card or the CPU for 10 minutes, with less than 10 % of the card's memory, has its card lent to a waiting job. If it wakes up while the borrower is still there, it is held (not killed, no signal) until the borrower is done, then continues where it was. |

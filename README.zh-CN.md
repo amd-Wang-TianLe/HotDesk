@@ -1,197 +1,146 @@
 # HotDesk
 
-让多个 coding agent 共用一台机器上的显卡：不改 agent，不改容器里的任何东西，不改它们跑的程序。
+让一台服务器上的多个 coding agent 共用显卡：**谁真要算了谁上，算完就让出来。**
+不用改 agent，不用改容器里的东西，也不用改它们跑的程序——起容器时多一个参数就行。
 
 [English](README.md)
 
-## 要解决的问题
+- **它解决的事**：几个 agent（Claude Code、Codex、Gemini CLI，或者自己写的 workflow）在同一台机器上各自写脚本、编译、上卡跑。
+  都往“第 0 张卡”上跑会互相挤，量出来的时间不能用；一人固定一张卡，卡又大多空着。
+- **它怎么做**：程序**第一次真正用某张卡**的那一下，如果卡上已经有别的任务，这一下就先等着，卡空了再继续——程序只觉得这次调用慢了。
+  import、配置、编译都不排队。
+- **它怎么分**：一条命令算一个任务，一张卡同一时刻只给一个任务；任务用到几张卡占几张，哪张空用哪张。
+  Python、HIP C++、汇编 kernel、直接加载的二进制都一样管；查卡（`rocm-smi` 等）不排队。
 
-一台 8 卡服务器上，几个 agent（Claude Code、Codex、Gemini CLI，或者自己写的 workflow）同时在优化 GPU kernel：
-可能在几个容器里，可能一个容器里有好几个，也可能是一个 agent 的几个子 agent。它们各自写脚本、编译、上卡跑、看耗时。
-
-- 都往“第 0 张卡”上跑：互相挤，量出来的时间不能用，显存不够就直接报错。
-- 一个 agent 固定分一张卡：卡大部分时间空着（agent 大部分时间在想、在改代码、在编译），机器只能容纳 8 个 agent。
-
-HotDesk 的做法是让卡像“共享工位”一样用：**谁真要算了谁上，算完就让出来**，而且容器里的程序不需要知道有这回事。
-
-## 它做了什么
-
-| | |
-|---|---|
-| **在哪排队** | 程序**第一次真正用某张卡**的那一下（建计算队列，或者往卡上放大块数据）。之前的 import、配置、编译都不排队。轮不到就在这一下等着，轮到了继续，程序只觉得这一次调用慢了。 |
-| **管什么程序** | 规则由内核装在进程身上，不认语言：Python（PyTorch 等）、HIP C++、手写汇编 kernel、直接加载的预编译二进制，64 位和 32 位调用，都在同一个门口排队。 |
-| **任务怎么认** | 一条命令 = 一个任务（它起的整棵进程树，不管几个进程、开没开新会话、放没放后台）。不同容器、同一容器里的不同 agent、同一个 agent 并行发的几条命令，各是各的任务。同一张卡同一时刻只给一个任务。 |
-| **分卡** | 不用声明要几张、要哪张。任务用到几张占几张；每个任务看到的卡列表是“空卡排前面”的，所以大家都写“第 0 张卡”也会落在不同的卡上。卡不够时先到先得，多卡任务不会互相等死。 |
-| **查卡** | 查询永远不排队。别的 agent、别的容器在用的卡，查到的是空闲的样子（使用率、已用显存、功耗、时钟、进程列表）；自己的任务照实显示。程序里问“还剩多少显存”，得到的是轮到它时的数。 |
-| **长期占卡** | 一直在算的任务，别人等。占着卡但卡和 CPU 都 10 分钟没动静、占的显存不到这张卡 10% 的，把卡借给在等的任务；原主人醒来时如果卡还在被用，会被按住（不杀、不发信号）到对方跑完，然后从原地继续。 |
-
-## 怎么做到的
-
-```
- 容器里的进程                      内核                         服务器上的 HotDesk（3 个进程）
- ──────────────                    ────                         ──────────────────────────────
- x = torch.arange(n, device=0)
-   └─ ioctl(/dev/kfd, 建队列) ──▶ 过滤规则命中：先停住 ──────▶ keeper   拿着通知句柄，收到“有人到门口”
-                                   （规则是起容器时那个           │
-                                    参数装上的）                  ▼
-                                                                daemon   认出是哪个任务、要哪张卡，
-                                   继续执行 ◀──────────────────          轮到了就放行；任务走了就收回卡
-   ◀─ 调用正常返回
- 读 /sys 里的卡列表、状态 ───────▶ 只读视图（按谁在读来回答）◀── viewer   每个容器一份：卡的顺序、
-                                                                         别人的占用显示成空闲
-```
-
-- **门**：seccomp 用户态通知。配置文件是“全部放行 + 5 个显卡驱动调用先通知 HotDesk”，由 Docker / runc 在起容器时装到进程上。计算过程中（发 kernel、等结果）不经过任何系统调用，所以排上卡之后没有任何开销。
-- **keeper**：拿着各容器的通知句柄，把到门口的调用转给 daemon。很小，里面没有策略。它挂了，daemon 会把手里那份句柄交还给新起的 keeper。
-- **daemon**：策略都在这里。可以随时重启：等在门口的调用由 keeper 保管，已经在卡上的任务从驱动的记录里认回来。
-- **viewer**：给每个归它管的容器在 `/sys` 的显卡目录上盖一层只读视图（一个很小的 FUSE 文件系统）。很小。它挂了，新起的 viewer 会把视图重新放好。
-
-容器这一侧唯一的改动是启动参数里的一项：
-
-```
-docker run --security-opt seccomp=/run/hotdesk/seccomp.json ...     # 原来是 seccomp=unconfined
-```
+![HotDesk 在一台服务器上怎么运行](docs/img/how-it-runs.zh-CN.svg)
 
 ## 快速开始
 
-需要：Linux（测试过 5.15）、Docker + runc ≥ 1.1（测试过 Docker 29.1 / runc 1.3）、cgroup v2（借卡要用）、服务器上的 root、
-python3 ≥ 3.9（不需要任何第三方包）。显卡：AMD，amdgpu + KFD 驱动（MI300X / MI308X / MI355X 是同一套驱动接口）。
+三步：起 HotDesk → 起你的容器时多加一个参数 → 看一眼它在工作。
 
-**方式一：作为一个容器跑（不往服务器上装东西）**
+### 准备
 
-```bash
-git clone <this repo> && cd HotDesk
-bash deploy/hotdesk-container.sh                # 起一个名叫 hotdesk 的容器
-docker exec hotdesk python3 -m hotdesk status   # 看谁在哪张卡上、谁在等
-docker stop -t 30 hotdesk && docker rm hotdesk  # 卸载（先 stop：它会把自己放进各容器的东西收走）
-```
+| 需要 | 说明 |
+|---|---|
+| AMD 显卡，amdgpu + KFD 驱动 | MI300X / MI308X / MI355X 都是这套驱动 |
+| Linux + Docker（runc ≥ 1.1）+ cgroup v2 | 在 Linux 5.15、Docker 29.1、runc 1.3 上测试过 |
+| 服务器上的 root（`sudo`） | 方式一只需要能起特权容器；方式二要 `sudo` |
+| python3 ≥ 3.9 | 只有方式二需要；不需要任何第三方包 |
 
-**方式二：直接在服务器上跑**
+### 第 1 步：起 HotDesk（两种方式选一种）
 
-```bash
-sudo python3 -m hotdesk up                      # keeper + viewer + daemon，前台运行；交给 systemd 之类去守护
-```
-
-然后照常起要共用显卡的容器，只换那一个参数：
+#### 方式一：作为一个容器（服务器上什么都不装）
 
 ```bash
-docker run -d --device /dev/kfd --device /dev/dri \
-    --security-opt seccomp=/run/hotdesk/seccomp.json  <镜像> ...
+git clone https://github.com/amd-tianlwan/HotDesk.git && cd HotDesk
+bash deploy/hotdesk-container.sh
 ```
 
-不能用 `--privileged`（特权容器不装过滤规则）。没换参数的容器不受任何影响，但 HotDesk 也管不到它：它在用的卡会被当成“外面的人在用”，不分给别人。
-
-## 运行期间要知道的
-
-- **归 HotDesk 管的容器在运行期间离不开它。** 这些容器里的进程每次申请显存、开始用卡都要问它一声；它不在，这些调用会直接失败，
-  `docker exec` 进这些容器也会被拒绝（提示连不上 seccomp agent）。所以：**先停掉归它管的容器，再停 HotDesk**；要升级就重启其中某一个进程，不要整个停掉。
-- **三个进程里任何一个单独挂掉都不出事**（都测过 `kill -9`）：daemon 挂了，等着的调用由 keeper 保管，新 daemon 接着排；
-  keeper 挂了，daemon 手里有一份句柄，交还给新 keeper；viewer 挂了，新 viewer 约 2 秒内把各容器里的视图重新放好。`up` 会自动把挂掉的拉起来。
-- **整个 HotDesk 停掉再起来**：容器不用重启，新的 `docker exec` 照常用卡；但停着的那段时间里正在算的任务会在下一次申请显存时出错，
-  一直在容器里跑着的进程（比如常驻的 agent）之后发的命令也用不了卡，需要重启那个进程。
-- `hotdesk status` 发现一个任务里有不同的程序同时在一张卡上时会给出提示：多半是自己写的 workflow 没登记（见下面“任务”）。
-
-## 规则细节
-
-**任务**。从到门口的进程顺着父进程往上找，找到 agent 程序为止（默认认得 `claude`、`codex`、`gemini`、`opencode`、`aider` 等，
-以及 `tmux`、`sshd`），它下面的那一支就是一条命令 = 一个任务。直接 `docker exec` 进来的命令，每条是一个任务。
-自己写的 workflow 程序默认会被当成一个任务（它发的几条命令会同时上卡），在 daemon 参数里登记它的名字就行：
-`--harness 'my_workflow\.py$'`。
-
-**分卡**。任务第一次初始化显卡运行库时，HotDesk 给它定一个卡的顺序：空卡在前，别的任务马上要用的靠后，有人在用的最后。
-卡就在这一刻选定，之后不换。任务里的卡编号因此不等于物理编号（`rocm-smi` 显示的是物理编号）。
-不想要这个行为可以关掉（`--no-spread`），那样代码写第几张就排第几张。
-一个任务走后，驱动要先把它的显存清零才还回来（实测每 GB 约 0.03 秒，150 GB 约 5 秒）；HotDesk 等驱动的记录显示显存确实回来了，才把这张卡交给下一个任务。
-
-**查卡**。“自己”的范围：容器里有 agent 程序时，一个 agent 进程发出的所有命令算一个使用者；`docker exec` 进来的命令，整个容器算一个使用者。
-状态工具（`rocm-smi`、`amd-smi`、直接读 `/sys`）看到的是：自己的照实，别人的空闲。程序里问“还剩多少显存”（`torch.cuda.mem_get_info`、`hipMemGetInfo`）
-得到的是“轮到我用这张卡时还剩多少”，因为很多程序靠这个数决定自己要多少显存，照实答它会直接报错而不是排队。
-
-**长期占卡**。“没动静”= 这个任务在这张卡上没在算、没在拷数据、显存没变，并且它整棵进程树用的 CPU 不到一个核的 5%，持续 10 分钟。
-占的显存超过这张卡 10% 的不借；正在等另一张卡的多卡任务不借。原主人醒来到被按住之间，两个任务会同时在卡上约 0.05 秒。
-
-## 配置
-
-`python3 -m hotdesk daemon --help`（用 `up` 时写在 `--` 后面）：
-
-| 参数 | 默认 | 含义 |
-|---|---|---|
-| `--harness REGEX` | – | 把一个程序登记成 agent 程序（可重复） |
-| `--no-spread` | 关 | 不重排卡：代码写第几张就是物理第几张 |
-| `--no-view` | 关 | 完全不往容器里放视图（也就没有“查卡显示空闲”） |
-| `--idle-lend-s` | 600 | 没动静多久之后把卡借出；0 = 从不借 |
-| `--lend-max-mem-pct` | 10 | 占的显存超过这张卡的这个比例就不借 |
-| `--idle-cpu-pct` | 5 | CPU 用量超过一个核的这个比例就不算没动静 |
-| `--vram-budget-mb` | 64 | 一个进程在一张卡上放这么多显存以内不算“用卡”（运行库初始化用） |
-| `--ignore-external` | 关 | 不归 HotDesk 管的进程在用的卡也照常分配 |
-| `--settle` / `--deadlock` | 1 / 3 秒 | 多卡任务凑卡时让后来的任务等多久 / 两个任务互相等多久后放行其中一个 |
-
-## 容器里能察觉到什么
-
-逐项核对过（同样起的两个容器，一个归 HotDesk 管、一个不归，跑同样的五种程序）：加载的库和文件、环境变量、打开的描述符、线程数、
-容器里的进程、被改动的文件、程序输出，全部一样。不一样的只有：
-
-1. 进程带着一条系统调用过滤规则（就是换的那个启动参数；Docker 默认配置的容器本来也带一条）。
-2. `/sys` 下多了 166 个只读挂载点（8 卡机器）：卡的身份和状态文件、功耗温度目录、驱动的进程列表。
-3. 排队时，第一次用卡的那次调用会慢。
-4. 极少数情况下（卡被借出后原主人醒来）进程会被按住一会儿，期间它的 cgroup 路径多一级。
-
-## 已知的限制
-
-- 只支持 AMD 显卡（amdgpu + KFD）。别的设备要写一个设备描述，见下。
-- 不支持 `--privileged` 容器、Kubernetes（没做）、用图形接口做计算的程序（Vulkan / OpenGL）。
-- 程序如果先往卡上放数据、再编译，编译那段时间卡算它占着（数据超过 64 MB 时）。
-- 卡在任务初始化时选定。如果那一刻所有卡都有人，它会排在其中一张后面，即使别的卡先空出来。
-- Python 程序等卡时按 Ctrl-C，要到轮到它那一刻才退出（Python 在一次库调用里收到 Ctrl-C 本来就要等调用返回）。`kill`、`timeout` 立刻生效。
-- 一条命令把任务放到后台、自己先退出，而任务之后才第一次用卡：排队没问题，但查卡时它会被算成“从外面进来的命令”。
-- keeper 和 daemon 同时没了（比如整个 HotDesk 被强行删掉）：归它管的容器里 GPU 调用会失败，直到它再起来，见“运行期间要知道的”。
-- daemon 被 `kill -9` 时如果正好按着一个任务，那个任务会停到 daemon 再起来（一起来就放开）。
-- 配置文件等价于 `seccomp=unconfined` 加 5 条通知规则。原来用 Docker 默认过滤规则的容器换成它等于放宽了。
-
-## 测试
-
-`tests/unit/`：不需要显卡的单元测试（认任务、分卡策略、空闲时的样子、暂停）。
-
-`tests/gpu/`：真卡上的场景。五种测试程序做同一件事（固定的整数递推，校验值有闭式解），每个场景都和独占时的结果比对；
-另有一个只读驱动记录的独立检查程序（`tools/referee.py`）全程核对“同一张卡同一时刻只有一个任务在算”。
+脚本做的就是起一个名叫 `hotdesk` 的容器，等价于下面这条命令（不用自己敲）：
 
 ```bash
-bash tests/gpu/run_all.sh                  # 全部场景
-bash tests/gpu/run_all.sh s04_cards        # 单个
+docker run -d --name hotdesk --restart unless-stopped \
+    --privileged --pid=host --cgroupns=host --network none \
+    -v /run/hotdesk:/run/hotdesk  -v "$PWD":/opt/hotdesk:ro  -w /opt/hotdesk \
+    python:3.12-slim  python3 -m hotdesk up
 ```
 
-| 场景 | 检查项 | MI308X × 8 |
-|---|---|---|
-| s00 校准：五种程序独占时的每步耗时 | 16 | 通过 |
-| s01 容器之间（含不经过任何运行库、自己发系统调用的静态程序，64 位和 32 位入口） | 24 | 通过 |
-| s02 容器之内（docker exec、Claude Code / Codex / Gemini 的起命令方式、自写 workflow） | 45 | 通过 |
-| s03 一条命令多进程 | 25 | 通过 |
-| s04 分卡 | 74 | 通过 |
-| s05 查卡（含大显存任务紧挨着交接） | 89 | 通过 |
-| s06 长期占卡（门槛 20 秒）；s06_long（真实的 10 分钟） | 31 + 8 | 通过 |
-| s07 异常（被杀、崩溃、删容器、门卫重启、外来进程） | 28 | 通过 |
-| s08 结果和计时（独占 / 有门卫 / 没门卫；torch.profiler、rocprofv3） | 57 | 通过 |
-| s09 长时间混跑 | – | 见报告 |
-| s10 零侵入逐条核对 | 45 | 通过 |
-| s11 按本文档作为一个容器部署；逐个杀掉三个进程；带着容器停掉再起来 | 32 | 通过 |
+| 这一段 | 为什么要它 |
+|---|---|
+| `--privileged --pid=host --cgroupns=host` | HotDesk 要看到别的容器里的进程，才能认出是谁在用卡、让谁先等 |
+| `--network none` | 它不需要网络 |
+| `-v /run/hotdesk:/run/hotdesk` | 它在这里写出起容器要用的那个文件 `seccomp.json`，Docker 要在服务器上读到它 |
+| `-v "$PWD":/opt/hotdesk:ro` | 代码，只读挂进去 |
+| `python:3.12-slim` | 任何带 python3 ≥ 3.9 的镜像都行（`HOTDESK_IMAGE=<镜像> bash deploy/hotdesk-container.sh` 可以换） |
 
-几个数（MI308X）：排队时每步耗时和独占相差 1.4% 以内（不排队、两个任务同时上一张卡则慢 79–104%）；
-每个进程初始化显卡多 0.07 秒；`rocm-smi` 0.38 → 0.44 秒；视图挂进一个容器 0.04 秒。
+#### 方式二：直接在服务器上运行
 
-## 支持别的设备
+```bash
+git clone https://github.com/amd-tianlwan/HotDesk.git && cd HotDesk
+sudo bin/hotdesk up
+```
 
-和设备有关的东西都在 `hotdesk/devices/` 的一个文件里（现在只有 `amd_kfd.py`）：设备节点是哪个、哪个调用意味着“要开始算了”、
-怎么从调用参数里读出是哪张卡、怎么从外面看一个进程在一张卡上占着什么、哪些状态文件随负载变化。
-NVIDIA（`/dev/nvidia*`）和 AMD NPU（`/dev/accel/accel*`）需要各写一份；目前没有写也没有测。
+每条命令在做什么：
 
-## 目录
+1. **`git clone … && cd HotDesk`**：取代码。不用安装、不用编译、没有第三方依赖，`bin/hotdesk` 直接从这个目录运行。
+2. **`sudo bin/hotdesk up`**：起 HotDesk 并一直在前台运行（`Ctrl-C` 停止）。它做三件事：
+   - 拉起三个进程：`keeper`（保管内核给的通知句柄）、`viewer`（管容器里看到的卡状态）、`daemon`（决定谁上哪张卡）。哪个挂了它会自动再拉起来。
+   - 建目录 `/run/hotdesk/`，在里面写出 **`seccomp.json`**——下一步起容器要用的就是它。
+   - 就绪后打印一行：`hotdesk: start containers with  --security-opt seccomp=/run/hotdesk/seccomp.json`。
+
+要让它开机自启、退出后自动重启，用仓库里的 systemd 示例 `deploy/hotdesk.service`（见 [运行、停止和升级](docs/zh-CN/operations.md)）。
+
+### 第 2 步：起你的容器——只多一个参数
+
+和平时起容器的命令完全一样，只改一处：
+
+```diff
+ docker run -d --name my-agent \
+     --device /dev/kfd --device /dev/dri \
+-    --security-opt seccomp=unconfined \
++    --security-opt seccomp=/run/hotdesk/seccomp.json \
+     <你的镜像> sleep infinity
+```
+
+- 原来写的是 `--security-opt seccomp=unconfined`：把它**换成** `--security-opt seccomp=/run/hotdesk/seccomp.json`。
+- 原来没写这个参数：把它**加上**。
+- 别的参数（显卡设备、挂载、镜像、环境变量）都照旧；容器里不用装任何东西。
+
+这个文件是给 Docker 的一份规则：容器里的进程照常运行，只有 5 个显卡驱动调用在执行前先问一下 HotDesk。
+
+注意三点：
+
+- **不能用 `--privileged`** 起这些容器（特权容器不会装这份规则，HotDesk 就管不到它）。
+- **已经在跑的容器要重起**才生效（这个参数只在起容器时起作用）。
+- 没加这个参数的容器完全不受影响，但也不归 HotDesk 管：它在用的卡会被当成“外面有人在用”，不分给别人。
+
+### 第 3 步：看它在工作
+
+在两个容器里各跑一个用“第 0 张卡”的程序，然后看状态：
+
+```bash
+bin/hotdesk status                                # 方式二
+docker exec hotdesk python3 -m hotdesk status     # 方式一
+```
 
 ```
-hotdesk/            keeper.py  daemon.py  viewer.py  viewfs.py   三个进程和视图
-                    policy.py  jobs.py  looks.py  pause.py       策略、认任务、空闲时的样子、暂停（都可单测）
-                    seccomp.py  listener.py  profile.py          和内核、runc 打交道的部分
-                    devices/amd_kfd.py                           设备描述
-deploy/             作为容器运行的脚本
-tests/unit  tests/gpu  tests/progs  tests/probes  tests/fake     测试
-tools/              referee.py（独立检查）、observe.py（只看不拦，用来观察程序发了哪些调用）等
+HotDesk  8 cards, 6 managed container processes, 214 calls seen
+card  state         for  job
+   0  in use        12s  [3f2a9c1d7e10] python3 bench.py --size 4096  (pids 41872)
+   1  in use         4s  [9b1e0c44a2f7] ./kernel_test --rounds 200  (pids 41990)
+   2  free
+   …
 ```
+
+两个程序都写的是“第 0 张卡”，但落在了两张不同的卡上；卡都占满之后，再来的任务会出现在末尾的 `waiting:` 一栏里，轮到了自动继续。
+
+### 停掉
+
+**先停归它管的容器，再停 HotDesk**（原因见下面第 1 条）。
+
+```bash
+docker stop -t 30 hotdesk && docker rm hotdesk    # 方式一（用 stop，不要 rm -f：它要先把自己放进各容器的东西收走）
+# 方式二：在运行 `bin/hotdesk up` 的终端里按 Ctrl-C；用 systemd 的话 `sudo systemctl stop hotdesk`
+```
+
+## 用的时候要知道的几件事
+
+1. **归 HotDesk 管的容器在运行期间离不开它。** HotDesk 整个停掉时，这些容器里正在算的任务会在下一次申请显存时出错，`docker exec` 进这些容器也会被拒绝；把 HotDesk 再起来就恢复。它的三个进程里任何一个单独挂掉都不出事。
+2. **任务里的“第 0 张卡”不一定是物理第 0 张。** 每个任务看到的卡是“空卡排前面”的；`rocm-smi` 显示的仍是物理编号。
+3. **查卡看到的是自己的。** `rocm-smi`、`amd-smi` 里，自己的任务照实显示；别的 agent、别的容器在用的卡显示成空闲。
+4. **占着卡不动的任务会把卡借出去。** 占着卡但 10 分钟没动静、显存占得很少的任务，卡会借给在等的任务；它醒来时如果卡还在被用，会被按住到对方跑完再继续，不会被杀。
+5. **自己写的 workflow 要登记一下名字**，否则它并行发的几条命令会被当成一个任务、同时上一张卡（`hotdesk status` 会提示）：`sudo bin/hotdesk up -- --harness 'my_workflow\.py$'`。
+6. **Python 程序在等卡时按 Ctrl-C，要到轮到它那一刻才退出**；`kill`、`timeout` 立刻生效。
+
+## 文档
+
+| 想知道 | 看这里 |
+|---|---|
+| 它是怎么做到的（三个进程、门设在哪、那层只读视图） | [docs/zh-CN/how-it-works.md](docs/zh-CN/how-it-works.md) |
+| 规则细节：什么算一个任务、怎么分卡、查卡看到什么、借卡 | [docs/zh-CN/rules.md](docs/zh-CN/rules.md) |
+| 运行、停止、升级、systemd、某个进程挂了会怎样 | [docs/zh-CN/operations.md](docs/zh-CN/operations.md) |
+| 可以调的参数 | [docs/zh-CN/configuration.md](docs/zh-CN/configuration.md) |
+| 容器里能察觉到什么、已知的限制 | [docs/zh-CN/limits.md](docs/zh-CN/limits.md) |
+| 测了什么、结果和实测数字 | [docs/zh-CN/testing.md](docs/zh-CN/testing.md) |
+| 支持别的设备（NVIDIA、NPU）要写什么 | [docs/zh-CN/devices.md](docs/zh-CN/devices.md) |
+| 改这个仓库的代码之前要知道的（给开发者和 agent） | [CLAUDE.md](CLAUDE.md) |

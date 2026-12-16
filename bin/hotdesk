@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# hotdesk <up|status|profile|...>: run HotDesk's command line straight from this checkout.
+# Nothing needs to be installed; this only tells python where the code is.
+here=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+PYTHONPATH="$here${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m hotdesk "$@"

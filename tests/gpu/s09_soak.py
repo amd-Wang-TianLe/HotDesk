@@ -156,9 +156,8 @@ while time.time() - t0 < DUR:
         t_restart = time.time() + (rng.uniform(300, 600) if restart() else 15)
     if time.time() - last_note > 300:
         last_note = time.time()
-        done = sum(1 for t, _ in handles if not t.is_alive())
-        print(f"  ... {(time.time() - t0) / 60:.0f} 分钟：发出 {len(handles)} 条命令，已结束 {done} 条，重启门卫 {len(restarts)} 次", flush=True)
-        handles[:] = [(t, j) for t, j in handles if t.is_alive()] + [(t, j) for t, j in handles if not t.is_alive()][-5:]
+        handles[:] = [(t, j) for t, j in handles if t.is_alive()]
+        print(f"  ... {(time.time() - t0) / 60:.0f} 分钟：一共发出 {sum(count.values())} 条命令，还在跑的 {len(handles)} 条，重启门卫 {len(restarts)} 次", flush=True)
     time.sleep(rng.uniform(0.25, 1.9))
 print(f"  ... 不再发新命令，等剩下的跑完", flush=True)
 b.wait([(t, j) for t, j in handles if t.is_alive()], 900)

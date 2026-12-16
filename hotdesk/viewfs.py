@@ -129,6 +129,8 @@ class View:
         self.fd = -1
         self.ino = {1: ("root",)}                # inode -> key
         self.by_key = {("root",): 1}
+        self.nlookup = {}                        # inode -> how often the kernel was handed it (it gives them back: FORGET)
+        self.next_ino = 2
         self.tid_cache = {}                      # tid -> (pid, expiry)
         self.requests = 0
 
@@ -156,9 +158,22 @@ class View:
     def _inode(self, key: tuple) -> int:
         i = self.by_key.get(key)
         if i is None:
-            i = len(self.ino) + 1
+            i = self.next_ino
+            self.next_ino += 1
             self.ino[i], self.by_key[key] = key, i
         return i
+
+    def _forget(self, ino: int, n: int) -> None:
+        """The kernel no longer refers to this inode: its number and the name behind it can go."""
+        left = self.nlookup.get(ino, 0) - n
+        if left > 0:
+            self.nlookup[ino] = left
+            return
+        self.nlookup.pop(ino, None)
+        if ino != 1:
+            key = self.ino.pop(ino, None)
+            if key is not None and self.by_key.get(key) == ino:
+                del self.by_key[key]
 
     def _real(self, key: tuple, order: list | None = None) -> str:
         """Path of the kernel's own file for this key; with ``order`` the caller's card, else the same-position card."""
@@ -214,7 +229,6 @@ class View:
         return child if os.path.lexists(self._real(child)) else None
 
     def _attr(self, key: tuple) -> bytes:
-        ino = self._inode(key)
         if key == ("root",):
             mode, size = stat.S_IFDIR | 0o555, 0
         else:
@@ -225,6 +239,7 @@ class View:
                 mode, size = stat.S_IFLNK | 0o777, 0
             else:
                 mode, size = stat.S_IFREG | (st.st_mode & 0o444), 4096
+        ino = self._inode(key)                       # only once the item is known to exist
         now = int(time.time())
         return ATTR.pack(ino, size, 0, now, now, now, 0, 0, 0, mode, 2 if stat.S_ISDIR(mode) else 1, 0, 0, 0, 4096, 0)
 
@@ -266,7 +281,12 @@ class View:
             if op == INIT:
                 major, minor, readahead, _flags = INIT_IN.unpack_from(body)
                 return unique, 0, INIT_OUT.pack(7, min(minor, 31), readahead, 0, 16, 12, 4096, 1, 1, 0, 0)
-            if op in (FORGET, BATCH_FORGET):
+            if op == FORGET:
+                self._forget(nodeid, struct.unpack_from("=Q", body)[0])
+                return None
+            if op == BATCH_FORGET:
+                for k in range(struct.unpack_from("=I", body)[0]):
+                    self._forget(*struct.unpack_from("=QQ", body, 8 + 16 * k))
                 return None
             if op == DESTROY:
                 return unique, 0, b""
@@ -277,7 +297,10 @@ class View:
                 child = self._child(key, body.split(b"\0", 1)[0].decode(), pid)
                 if child is None:
                     return unique, -errno.ENOENT, b""
-                return unique, 0, ENTRY_HEAD.pack(self._inode(child), 0, keep, keep, 0, 0) + self._attr(child)
+                attr = self._attr(child)                  # (may fail: then the kernel is told nothing)
+                ino = self._inode(child)
+                self.nlookup[ino] = self.nlookup.get(ino, 0) + 1
+                return unique, 0, ENTRY_HEAD.pack(ino, 0, keep, keep, 0, 0) + attr
             if op == GETATTR:
                 return unique, 0, ATTR_HEAD.pack(keep, 0, 0) + self._attr(key)
             if op in (OPEN, OPENDIR):
@@ -299,7 +322,7 @@ class View:
                             typ = 4 if stat.S_ISDIR(mode) else 10 if stat.S_ISLNK(mode) else 8
                         except OSError:
                             pass
-                    ent = DIRENT.pack(self._inode(child) if child else 0xFFFFFFFF, i + 1, len(nm), typ) + nm
+                    ent = DIRENT.pack(self.by_key.get(child, 0xFFFFFFFF) if child else 0xFFFFFFFF, i + 1, len(nm), typ) + nm
                     ent += b"\0" * (-len(ent) % 8)
                     if len(out) + len(ent) > size:
                         break

@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 648" width="1000" height="648" role="img" aria-label="一台 GPU 服务器（宿主机）: HotDesk">
+<style>
+:root{--bg:#ffffff;--ink:#1f2328;--muted:#59636e;--line:#d1d9e0;--box:#f6f8fa;--acc:#0969da;--accbg:#ddf4ff;--run:#1a7f37;--runbg:#dafbe1;--wait:#bc4c00;--waitbg:#fff1e5}
+@media (prefers-color-scheme: dark){:root{--bg:#0d1117;--ink:#f0f6fc;--muted:#9198a1;--line:#3d444d;--box:#151b23;--acc:#4493f8;--accbg:#121d2f;--run:#3fb950;--runbg:#12261e;--wait:#db6d28;--waitbg:#2a1a0f}}
+text{font-family:-apple-system,"Segoe UI","Noto Sans","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:var(--ink);font-size:14px}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;font-size:13px}
+.h{font-weight:650;font-size:15px}.s{fill:var(--muted);font-size:12.5px}.step{font-size:13px}
+.box{fill:var(--box);stroke:var(--line);stroke-width:1.2}.outer{fill:var(--bg);stroke:var(--line);stroke-width:1.5}
+.hd{fill:var(--accbg);stroke:var(--acc);stroke-width:1.6}.pill{fill:var(--bg);stroke:var(--line)}
+.run{fill:var(--runbg);stroke:var(--run)}.runt{fill:var(--run);font-size:12px;font-weight:600}
+.wait{fill:var(--waitbg);stroke:var(--wait)}.waitt{fill:var(--wait);font-size:12px;font-weight:600}
+.gate{fill:var(--accbg);stroke:var(--acc);stroke-width:1.6}.acc{fill:var(--acc);font-weight:650}
+.arr{stroke:var(--acc);stroke-width:1.8;fill:none}.arrw{stroke:var(--wait);stroke-width:1.8;fill:none}.arrr{stroke:var(--run);stroke-width:1.8;fill:none}
+</style>
+<defs><marker id="a" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto-start-reverse"><path d="M0,0 L9,4.5 L0,9 z" fill="var(--acc)"/></marker><marker id="aw" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto"><path d="M0,0 L9,4.5 L0,9 z" fill="var(--wait)"/></marker><marker id="ar" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto"><path d="M0,0 L9,4.5 L0,9 z" fill="var(--run)"/></marker></defs>
+<rect class="outer" x="8" y="8" width="984" height="632" rx="14"/>
+<text class="h" x="28" y="38">一台 GPU 服务器（宿主机）</text>
+<text class="s" x="246" y="38">示意图：只画了 2 个容器、4 张卡</text>
+<rect class="box" x="28" y="54" width="304" height="196" rx="10"/>
+<text class="h" x="42" y="78">容器 A</text>
+<text class="s" x="42" y="96">镜像、程序、agent 都不用改</text>
+<rect class="pill" x="42" y="108" width="101" height="24" rx="12"/>
+<text x="50" y="125" style="font-size:13px;font-weight:600">Claude Code</text>
+<text class="mono" x="44" y="160">python bench.py</text>
+<rect class="run" x="178" y="146" width="86" height="20" rx="10"/>
+<text class="runt" x="185" y="160">在卡 0 上算</text>
+<text class="mono" x="44" y="190">./kernel_test</text>
+<rect class="run" x="178" y="176" width="86" height="20" rx="10"/>
+<text class="runt" x="185" y="190">在卡 1 上算</text>
+<text class="mono" x="44" y="220">python tune.py</text>
+<rect class="wait" x="178" y="206" width="92" height="20" rx="10"/>
+<text class="waitt" x="185" y="220">在门口等卡 0</text>
+<rect class="box" x="346" y="54" width="304" height="196" rx="10"/>
+<text class="h" x="360" y="78">容器 B</text>
+<text class="s" x="360" y="96">镜像、程序、agent 都不用改</text>
+<rect class="pill" x="360" y="108" width="56" height="24" rx="12"/>
+<text x="368" y="125" style="font-size:13px;font-weight:600">Codex</text>
+<rect class="pill" x="423.8" y="108" width="94" height="24" rx="12"/>
+<text x="431.8" y="125" style="font-size:13px;font-weight:600">Gemini CLI</text>
+<text class="mono" x="362" y="160">python eval.py</text>
+<rect class="run" x="496" y="146" width="86" height="20" rx="10"/>
+<text class="runt" x="503" y="160">在卡 2 上算</text>
+<text class="mono" x="362" y="190">./run_asm</text>
+<rect class="run" x="496" y="176" width="86" height="20" rx="10"/>
+<text class="runt" x="503" y="190">在卡 3 上算</text>
+<rect class="hd" x="668" y="54" width="304" height="196" rx="10"/>
+<text class="h acc" x="682" y="78">HotDesk</text>
+<text class="s" x="682" y="96">一个容器（或宿主机上的三个进程）</text>
+<text class="mono" x="682" y="126" style="font-weight:700">keeper</text>
+<text class="s" x="742" y="126" style="fill:var(--ink)">保管内核给的通知句柄</text>
+<text class="mono" x="682" y="160" style="font-weight:700">daemon</text>
+<text class="s" x="742" y="160" style="fill:var(--ink)">决定谁上哪张卡、谁先等</text>
+<text class="mono" x="682" y="194" style="font-weight:700">viewer</text>
+<text class="s" x="742" y="194" style="fill:var(--ink)">容器里查卡时：自己的任务照实，</text>
+<text class="s" x="742" y="210" style="fill:var(--ink)">别人在用的卡显示成空闲</text>
+<rect class="box" x="28" y="312" width="944" height="60" rx="10"/>
+<rect class="gate" x="100" y="320" width="156" height="44" rx="8"/>
+<text class="h acc" x="178" y="348" text-anchor="middle">门</text>
+<text class="h" x="286" y="348">Linux 内核 · 显卡驱动</text>
+<text class="s" x="476" y="348">import、配置、编译都不排队；只有真要用卡的那一下才到门口</text>
+<path class="arrw" d="M150,226 L150,318" marker-end="url(#aw)"/>
+<text class="step" x="160" y="276">① 程序第一次真正要用卡</text>
+<path class="arr" d="M226,320 L226,296 L820,296 L820,252" marker-end="url(#a)" marker-start="url(#a)"/>
+<text class="step" x="360" y="288">② 内核先按住这次调用，问 HotDesk　③ 卡空着就放行；有任务在用就让它等</text>
+<path class="arrr" d="M150,366 L150,438" marker-end="url(#ar)"/>
+<text class="step" x="160" y="408">④ 放行后任务直接在卡上算（不再经过 HotDesk）；算完，卡自动收回</text>
+<rect class="box" x="28" y="440" width="224" height="100" rx="10"/>
+<text class="h" x="42" y="464">显卡 0</text>
+<rect class="run" x="42" y="476" width="103" height="20" rx="10"/>
+<text class="runt" x="49" y="490">bench.py 在算</text>
+<rect class="wait" x="42" y="506" width="134" height="20" rx="10"/>
+<text class="waitt" x="49" y="520">tune.py 在等这张卡</text>
+<rect class="box" x="268" y="440" width="224" height="70" rx="10"/>
+<text class="h" x="282" y="464">显卡 1</text>
+<rect class="run" x="282" y="476" width="124" height="20" rx="10"/>
+<text class="runt" x="289" y="490">kernel_test 在算</text>
+<rect class="box" x="508" y="440" width="224" height="70" rx="10"/>
+<text class="h" x="522" y="464">显卡 2</text>
+<rect class="run" x="522" y="476" width="96" height="20" rx="10"/>
+<text class="runt" x="529" y="490">eval.py 在算</text>
+<rect class="box" x="748" y="440" width="224" height="70" rx="10"/>
+<text class="h" x="762" y="464">显卡 3</text>
+<rect class="run" x="762" y="476" width="96" height="20" rx="10"/>
+<text class="runt" x="769" y="490">run_asm 在算</text>
+<text class="s" x="28" y="574">起容器时唯一多出来的参数</text>
+<rect class="gate" x="28" y="584" width="944" height="36" rx="8"/>
+<text class="mono" x="44" y="607">docker run  …  <tspan style="font-weight:700;fill:var(--acc)">--security-opt seccomp=/run/hotdesk/seccomp.json</tspan>  …</text>
+</svg>

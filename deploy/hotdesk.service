@@ -1,0 +1,23 @@
+# Example systemd unit for running HotDesk directly on the host ("way two" in the README).
+#
+#   1. put the checkout where it will stay, e.g. /opt/hotdesk, and fix the path below
+#   2. sudo cp deploy/hotdesk.service /etc/systemd/system/hotdesk.service
+#   3. sudo systemctl daemon-reload && sudo systemctl enable --now hotdesk
+#   4. journalctl -u hotdesk -f          (what it prints)      /opt/hotdesk/bin/hotdesk status
+#
+# Stop the containers that share the cards BEFORE stopping this service (see docs/operations.md).
+[Unit]
+Description=HotDesk: share this machine's GPUs between coding agents
+After=docker.service
+
+[Service]
+ExecStart=/opt/hotdesk/bin/hotdesk up
+Restart=always
+RestartSec=2
+# On stop only the supervising process is signalled; it stops its three parts in the right order
+# (releasing held jobs and taking its views out of running containers).
+KillMode=mixed
+TimeoutStopSec=40
+
+[Install]
+WantedBy=multi-user.target

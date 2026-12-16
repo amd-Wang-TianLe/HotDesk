@@ -78,14 +78,29 @@ def status_kind(name: str) -> str:
     return STATUS_FILES.get(name, "")
 
 
+def card_vram(gpu_id: int) -> dict[int, int]:
+    """pid -> card memory the driver accounts to that process on this card right now."""
+    out = {}
+    for f in glob.glob(f"{SYS}/proc/*/vram_{gpu_id}"):
+        s, pid = _read(f), f.split("/")[-2]
+        if s.isdigit() and pid.isdigit():
+            out[int(pid)] = int(s)
+    return out
+
+
 def card_vram_by_processes(gpu_id: int) -> int:
     """Card memory the driver accounts to processes on this card right now."""
-    total = 0
-    for f in glob.glob(f"{SYS}/proc/*/vram_{gpu_id}"):
-        s = _read(f)
-        if s.isdigit():
-            total += int(s)
-    return total
+    return sum(card_vram(gpu_id).values())
+
+
+def running(pid: int) -> bool:
+    """The process exists and has not exited (an exited one may keep its driver records for a moment)."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as f:
+            raw = f.read()
+        return raw[raw.rindex(b")") + 2:raw.rindex(b")") + 3] not in (b"Z", b"X")
+    except (OSError, ValueError):
+        return False
 
 
 def key(request: int) -> int:

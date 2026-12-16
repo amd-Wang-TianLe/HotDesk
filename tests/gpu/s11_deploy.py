@@ -8,9 +8,13 @@ happens when its parts are restarted or the whole thing is removed.
   C  a home-made workflow that is not registered: `hotdesk status` points it out
   D  the viewer is killed: the views come back by themselves
      the keeper is killed: what happens to containers started before, and to new ones
+     upgrade: the three processes are ended one after another (the documented procedure)
   E  HotDesk is stopped and removed while containers are running
+  G  "way two" of the README: started on the host with `sudo bin/hotdesk up`, stopped with Ctrl-C
+  H  the example systemd unit (deploy/hotdesk.service), installed for the test only
 """
 import os
+import subprocess
 import sys
 import time
 
@@ -117,6 +121,25 @@ serial(b, [D1, D2], "D. 之后旧容器里新的 docker exec、新起的容器�
 b.referee_stop()
 b.check_exclusive()
 
+# upgrade as documented: end daemon, viewer, keeper one after another (plain termination), with jobs running and waiting
+b.referee_start()
+U = [b.add("P0", "py", c1, seconds=9.0), b.add("P1", "hip", c3, seconds=2.0, at=1.5), b.add("P2", "asm", c1, seconds=2.0, at=2.0)]
+h = b.start(U)
+b.at(3.0)
+swapped = []
+for part in ("daemon", "viewer", "keeper"):
+    old = inside(part)
+    sh(["sudo", "-n", "kill", "-TERM"] + [str(p) for p in old])
+    swapped.append(b.wait_for(lambda: bool(inside(part)) and inside(part) != old, 20))
+    time.sleep(1.0)
+b.wait(h, 120)
+b.check_results(U)
+serial(b, U, "D. 升级的做法（依次正常结束 daemon、viewer、keeper，各自被重新拉起）：期间在算的和在等的任务都正常，仍然一个接一个")
+r = sh(["docker", "exec", c1, "rocm-smi", "--showuse"])
+b.check("D. 三个进程都换成了新的；容器里查卡照常", all(swapped) and r.stdout.count("GPU use") == 8, f"daemon / viewer / keeper 是否换新：{swapped}")
+b.referee_stop()
+b.check_exclusive()
+
 # E. HotDesk is stopped while managed containers are running, then started again
 E0 = b.add("E0", "py", c3, seconds=6.0)
 h = b.start([E0])
@@ -152,4 +175,66 @@ b.notes["status_note"] = next((x.strip() for x in st.splitlines() if x.startswit
 b.cleanup()                                           # managed containers first, then HotDesk itself
 sh(["docker", "stop", "-t", "30", NAME])
 sh(["docker", "rm", NAME])
+
+
+def gone(timeout=20):
+    return b.wait_for(lambda: not sh(["pgrep", "-f", "[-]m hotdesk (up|keeper|viewer|daemon)"]).stdout.strip(), timeout)
+
+
+def fresh(t0):
+    return all(os.path.exists(f) and os.path.getmtime(f) >= t0 - 1 for f in ("/run/hotdesk/seccomp.json", "/run/hotdesk/status.json"))
+
+
+# G. the README's "way two": on the host, with the launcher script; stopped with Ctrl-C
+gone()
+t0 = time.time()
+log = open(os.path.join(b.dir, "host-up.out"), "w")
+up_proc = subprocess.Popen(["sudo", "-n", os.path.join(HD, "bin", "hotdesk"), "up", "--", "--no-spread"], stdout=log,
+                           stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+ready = b.wait_for(lambda: fresh(t0), 30)
+said = "start containers with" in open(os.path.join(b.dir, "host-up.out")).read()
+g1, g2 = b.container("g1"), b.container("g2")
+G = [b.add("G0", "py", g1, seconds=4.0), b.add("G1", "hip", g2, seconds=3.0, at=0.5)]
+h = b.start(G)
+b.at(4.0)
+st = sh([os.path.join(HD, "bin", "hotdesk"), "status"])          # no sudo: anybody may look
+b.wait(h, 120)
+b.check_results(G)
+serial(b, G, "G. 按 README 的“方式二”在宿主机上起（sudo bin/hotdesk up）：两个容器的任务抢一张卡，一个接一个算")
+b.check("G. 它就绪后打印了起容器要用的参数；不用 sudo 就能 `bin/hotdesk status`，看得到谁在卡上、谁在等",
+        ready and said and st.returncode == 0 and "in use" in st.stdout and "waiting:" in st.stdout,
+        " / ".join(x.strip()[:64] for x in st.stdout.splitlines()[:3]))
+b.cleanup()
+sh(["sudo", "-n", "kill", "-INT", "--", f"-{up_proc.pid}"])   # what Ctrl-C does: the whole foreground group gets SIGINT
+ended = gone()
+b.check("G. 按 Ctrl-C：三个进程和看护它们的进程都退出，不留东西", ended, "" if ended else sh(["pgrep", "-af", "[-]m hotdesk"]).stdout[-200:])
+
+# H. the example systemd unit, installed for the duration of the test only (under /run, nothing permanent)
+UNIT = "hotdesk-selftest.service"
+if os.environ.get("HD_TEST_SYSTEMD", "1") == "1" and sh(["systemctl", "--version"]).returncode == 0:
+    sh(["sudo", "-n", "ln", "-sfn", HD, "/run/hotdesk-src"])                      # a plain path for the unit file
+    unit = open(os.path.join(HD, "deploy", "hotdesk.service")).read().replace("/opt/hotdesk", "/run/hotdesk-src")
+    subprocess.run(["sudo", "-n", "tee", f"/run/systemd/system/{UNIT}"], input=unit, text=True, capture_output=True)
+    sh(["sudo", "-n", "systemctl", "daemon-reload"])
+    t0 = time.time()
+    r = sh(["sudo", "-n", "systemctl", "start", UNIT])
+    ready = b.wait_for(lambda: fresh(t0), 30)
+    active = sh(["systemctl", "is-active", UNIT]).stdout.strip()
+    h1 = b.container("h1")
+    H1 = b.add("H1", "hip", h1, seconds=2.0)
+    b.run(jobs=[H1], timeout=60)
+    b.check("H. 用仓库里的 systemd 示例文件起：服务在运行，容器里的任务正常", r.returncode == 0 and ready and active == "active"
+            and H1.rc == 0 and H1.checksum == b.reference(H1.n, H1.iters), f"systemctl start 返回 {r.returncode}，状态 {active}")
+    old = inside("daemon")
+    sh(["sudo", "-n", "kill", "-9"] + [str(p) for p in old])
+    back = b.wait_for(lambda: bool(inside("daemon")) and inside("daemon") != old, 15)
+    b.cleanup()
+    t = time.time()
+    r = sh(["sudo", "-n", "systemctl", "stop", UNIT], timeout=90)
+    ended = gone()
+    b.check("H. 其中一个进程被杀会被拉起；systemctl stop 之后全部退出", back and r.returncode == 0 and ended,
+            f"停止用了 {time.time() - t:.1f} 秒，状态 {sh(['systemctl', 'is-active', UNIT]).stdout.strip()}")
+    sh(["sudo", "-n", "rm", "-f", f"/run/systemd/system/{UNIT}", "/run/hotdesk-src"])
+    sh(["sudo", "-n", "systemctl", "daemon-reload"])
+    sh(["sudo", "-n", "systemctl", "reset-failed", UNIT])
 sys.exit(b.finish())

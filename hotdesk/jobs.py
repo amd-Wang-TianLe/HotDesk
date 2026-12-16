@@ -185,8 +185,8 @@ class Recognizer:
         self.seen[p.ident] = p
         if parent is not None and not self.is_init(parent):
             self.parent_of[p.ident] = parent.ident        # remember the launcher, not the adopter
-        if len(self.seen) > 200000:                        # bounded memory on very long runs
-            for k in list(self.seen)[:50000]:
+        if len(self.seen) > 20000:                         # bounded memory on very long runs
+            for k in list(self.seen)[:5000]:
                 self.seen.pop(k, None)
                 self.parent_of.pop(k, None)
 
