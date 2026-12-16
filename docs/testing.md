@@ -30,11 +30,11 @@ SOAK_S=10800 python3 tests/gpu/s09_soak.py # the long mixed run (default 600 s)
 | s04 which cards | 74 | pass |
 | s05 queries (incl. large-memory jobs back to back) | 89 | pass |
 | s06 long holders (threshold 20 s); s06_long (the real 10 minutes) | 31 + 8 | pass |
-| s07 faults (killed, crashed, container removed, daemon restarted, outside processes) | 28 | pass |
+| s07 faults (killed, crashed, container removed, daemon restarted, outside processes) | 30 | pass |
 | s08 results and timing (alone / with HotDesk / without; torch.profiler, rocprofv3) | 57 | pass |
-| s09 long mixed run | – | see report |
+| s09 long mixed run (10-minute version: 8 checks; 3-hour version: 12,434 commands, every job that was not killed correct, 540,000 referee samples without two jobs computing on one card) | 8 | pass |
 | s10 zero intrusion, item by item | 45 | pass |
-| s11 deployed as one container as described here; each of the three processes killed; stopped and started with containers running | 32 | pass |
+| s11 deployed as the README says: as one container, on the host (`bin/hotdesk up`), with the systemd example; each of the three processes killed; the upgrade steps; stopped and started with containers running | 46 | pass |
 
 Some numbers (MI308X): HotDesk's own cost under a heavy mixed load is about 14 % of one CPU
 core and 43 MB of memory for its three processes together; per-step time while queueing is within 1.4 % of a run alone (without

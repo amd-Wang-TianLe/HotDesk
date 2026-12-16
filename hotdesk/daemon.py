@@ -181,7 +181,7 @@ class Daemon:
             job = self.recog.identify(pid)
             if job is None:
                 return None
-            if len(self.cache) > 10000:
+            if len(self.cache) > 4000:
                 self.cache.clear()
             self.cache[(pid, start)] = job
             self.jobroot[job.key] = job.root.pid

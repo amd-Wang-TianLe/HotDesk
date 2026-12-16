@@ -105,7 +105,7 @@ class Viewer:
             return c[0]
         job = self.recog.identify(pid)
         name = name_of(job.agent) if job is not None else f"?{pid}"
-        if len(self._agents) > 20000:
+        if len(self._agents) > 5000:
             self._agents.clear()
         self._agents[pid] = (name, now + 2.0)
         return name
@@ -315,9 +315,14 @@ class Viewer:
     def run(self) -> None:
         signal.signal(signal.SIGTERM, lambda *_: setattr(self, "stop", True))
         signal.signal(signal.SIGINT, lambda *_: setattr(self, "stop", True))
+        t_sweep = time.monotonic()
         while not self.stop:
             try:
                 self.pump(500)
+                if time.monotonic() - t_sweep > 60 and self.default is None:    # card orders of processes that are gone
+                    t_sweep = time.monotonic()                                  # (the daemon tells us, unless it was restarted)
+                    for pid in [p for p in self.orders if not os.path.exists(f"/proc/{p}")]:
+                        self.orders.pop(pid, None)
             except Exception:
                 pass
         for c in list(self.views):                  # leave no dead file system behind in running containers
