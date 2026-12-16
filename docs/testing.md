@@ -38,5 +38,5 @@ SOAK_S=10800 python3 tests/gpu/s09_soak.py # the long mixed run (default 600 s)
 
 Some numbers (MI308X): HotDesk's own cost under a heavy mixed load is about 14 % of one CPU
 core and 43 MB of memory for its three processes together; per-step time while queueing is within 1.4 % of a run alone (without
-queueing, two jobs on one card are 79-104 % slower); GPU runtime start-up +0.07 s per process;
-`rocm-smi` 0.38 -> 0.44 s; laying the view into a container takes 0.04 s.
+queueing, two jobs on one card are 78-94 % slower); GPU runtime start-up +0.07 s per process;
+`rocm-smi` about 0.4 -> 0.5 s; laying the view into a container takes 0.04 s.
