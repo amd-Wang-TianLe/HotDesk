@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Scenario "which cards": jobs do not say how many cards they need or which ones; they take
+free cards. Programs all written for "card 0" land on different real cards; jobs of 1, 2, 4 and
+8 cards mix; when cards run out jobs queue; a job that asks for one more card half-way; two
+multi-card jobs starting at the same moment; a container that may only see two cards.
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from lib import KINDS, Bench, sh, timeline  # noqa: E402
+
+b = Bench("s04_cards", "分卡：不写死张数，哪张空用哪张")
+b.gate_start()                                   # default: every job sees free cards first
+c1, c2 = b.container("k1"), b.container("k2")
+b.referee_start()
+K = list(KINDS)
+
+
+def spans(j):
+    return [(r["t_loop0"], r["t_loop0"] + r["loop_s"]) for r in j.results()]
+
+
+def together(sp):
+    return len(sp) > 1 and max(s[0] for s in sp) < min(s[1] for s in sp)
+
+
+def launcher(label, kind, cards, seconds, container, at=0.0):
+    its = b.iters_for(kind, seconds)
+    j = b.add(label, kind, container, iters=its, at=at,
+              argv=["python3", "/hd/tests/progs/launcher.py", "--label", label, "--kind", kind, "--cards", cards,
+                    "--iters", str(its), "--new-session"])
+    j.nproc = len(cards.split(","))
+    return j
+
+
+# A. four programs, four kinds, every one written for "card 0", started together
+A = [b.add(f"A{i}", k, (c1, c2)[i % 2], seconds=5.0, device=0) for i, k in enumerate(("py", "hip", "asm", "bin"))]
+b.run(jobs=A)
+print(timeline(b, A))
+b.check_results(A)
+b.lap()
+used = {j.label: b.cards_used(j.label) for j in A}
+flat = [c for v in used.values() for c in v]
+b.check("A. 4 个都写“第 0 张卡”的任务同时起：落在 4 张不同的物理卡上", all(len(v) == 1 for v in used.values()) and len(set(flat)) == 4,
+        "各自用的物理卡：" + ", ".join(f"{k}→{v}" for k, v in used.items()))
+b.check("A. 它们同时在算，没有排队", together([s for j in A for s in spans(j)]),
+        "第一次用卡各花了 " + ", ".join(f"{j.result['first_use_s']:.2f}" for j in A if j.result) + " 秒")
+b.check("A. 程序自己看到的仍然是 8 张卡", A[0].result is not None and A[0].result.get("cards_seen") == 8,
+        f"Python 任务里 device_count() = {A[0].result.get('cards_seen') if A[0].result else '?'}")
+r = sh(["docker", "exec", c1, "rocm-smi", "--showuse"])
+b.check("A. 容器里 rocm-smi 照常能用，列出 8 张卡", r.stdout.count("GPU use") == 8, f"{r.stdout.count('GPU use')} 张")
+b.notes["A"] = [dict(j.result, card=used[j.label]) for j in A if j.result]
+
+# B. ten single-card jobs for eight cards, all written for "card 0", two of each kind
+B = [b.add(f"B{i}", K[i % 5], (c1, c2)[i % 2], seconds=4.0, device=0) for i in range(10)]
+b.run(jobs=B)
+print(timeline(b, B))
+b.check_results(B)
+b.lap()
+order = sorted([j for j in B if j.result], key=lambda j: j.result["t_loop0"])
+first8, rest = order[:8], order[8:]
+used = {j.label: b.cards_used(j.label) for j in B}
+b.check("B. 10 个单卡任务抢 8 张卡：先到的 8 个各占一张不同的卡，同时在算",
+        len({tuple(used[j.label]) for j in first8}) == 8 and together([b.span(j) for j in first8]),
+        "先上卡的 8 个：" + ", ".join(f"{j.label}→卡{used[j.label]}" for j in first8))
+ends = sorted(b.span(j)[1] for j in first8)
+b.check("B. 多出来的 2 个在门口等，有卡空出来就上", len(rest) == 2 and all(j.result["t_loop0"] > ends[0] - 0.05 for j in rest),
+        "; ".join(f"{j.label} 等了 {j.result['first_use_s']:.1f} 秒，用卡{used[j.label]}" for j in rest))
+b.check("B. 多出来的 2 个没有挤在同一张卡后面", len(rest) == 2 and used[rest[0].label] != used[rest[1].label],
+        f"{rest[0].label}→卡{used[rest[0].label]}，{rest[1].label}→卡{used[rest[1].label]}" if len(rest) == 2 else "")
+b.notes["B"] = [dict(j.result, card=used[j.label]) for j in order]
+
+# C. jobs of different sizes at once: 4 cards + 2 cards + 1 + 1. Run twice: the first time HotDesk
+#    has never seen these commands, the second time it remembers how many cards each used.
+for wave in (1, 2):
+    J4 = launcher("J4", "hip", "0,1,2,3", 4.0, c1)
+    J2 = launcher("J2", "asm", "0,1", 4.0, c2)
+    S1 = b.add("S1", "py", c1, seconds=4.0, device=0)
+    S2 = b.add("S2", "bin", c2, seconds=4.0, device=0)
+    C = [J4, J2, S1, S2]
+    b.run(jobs=C)
+    b.check_results(C)
+    b.lap()
+    used = {j.label: b.cards_used(j.label) for j in C}
+    allsp = [s for j in C for s in spans(j)]
+    waits = {j.label: max((r["first_use_s"] for r in j.results()), default=0) for j in C}
+    desc = "；".join(f"{j.label} 用卡{used[j.label]}，最长等 {waits[j.label]:.1f} 秒" for j in C)
+    if wave == 1:
+        b.check("C. 第一次见到这几条命令（不知道各要几张）：全部跑完，没有互相等死", all(j.rc == 0 for j in C), desc)
+    else:
+        b.check("C. 第二次（记得上次各用了几张）：4 张 + 2 张 + 1 张 + 1 张同时在算，8 张卡各归其主",
+                together(allsp) and sorted(c for v in used.values() for c in v) == list(range(8)), desc)
+    b.notes[f"C{wave}"] = [dict(r, card=None) for j in C for r in j.results()]
+    if wave == 2:                                    # was the second run really sized from memory, not by counting again?
+        evs = b.events_list()
+        lab = {e["job"]: e.get("label", "") for e in evs if e["ev"] == "job_new"}
+        hows = {}
+        for e in evs:
+            if e["ev"] == "order":
+                for name in ("J4", "J2"):
+                    if f"--label {name} " in lab.get(e["job"], ""):
+                        hows.setdefault(name, []).append([e.get("how"), e.get("expects_cards")])
+        b.check("C. 第二次时门卫确实是按“上次用了几张”估的（4 张和 2 张），不是重新数进程",
+                hows.get("J4", [None])[-1] == ["remembered", 4] and hows.get("J2", [None])[-1] == ["remembered", 2], str(hows))
+
+# D. a job that asks for one more card half-way, when every card is taken
+D = [b.add(f"D{i}", "hip", (c1, c2)[i % 2], seconds=7.0, device=0) for i in range(7)]
+its = b.iters_for("py", 2.0)
+G = b.add("G", "py", c1, iters=its, device=0, at=1.0, extra=["--device2", "1", "--iters2", str(its)])
+b.run(jobs=D + [G])
+b.check_results(D + [G])
+b.lap()
+sec = (G.result or {}).get("second") or {}
+b.check("D. 跑到一半再多要一张卡，而这时 8 张卡都有人：它等到有卡空出来再接着算，结果正确",
+        bool(sec) and sec.get("checksum") == b.reference(G.n, its) and sec.get("first_use_s", 0) > 1.0,
+        f"第二张卡等了 {sec.get('first_use_s', 0):.1f} 秒；它先后用的物理卡 {b.cards_used('G')}")
+
+# E. two 4-card jobs started at the same moment (the case that could end with each holding half)
+E1, E2 = launcher("E1", "hip", "0,1,2,3", 4.0, c1), launcher("E2", "asm", "0,1,2,3", 4.0, c2)
+b.run(jobs=[E1, E2])
+b.check_results([E1, E2])
+b.lap()
+u1, u2 = b.cards_used("E1"), b.cards_used("E2")
+b.check("E. 两个 4 卡任务同时起：各自的 4 个进程拿到 4 张不同的卡，两个任务的卡不重叠，都跑完",
+        len(u1) == 4 and len(u2) == 4 and not set(u1) & set(u2), f"E1 用卡{u1}，E2 用卡{u2}")
+b.check("E. 两个任务同时在算（各用一半的卡）", together(spans(E1) + spans(E2)),
+        f"最长等待 E1 {max(r['first_use_s'] for r in E1.results()):.1f} 秒，E2 {max(r['first_use_s'] for r in E2.results()):.1f} 秒")
+
+# F. an 8-card job arrives while 4 cards are in use; a small job arriving after it must not jump ahead
+L = launcher("L", "hip", "0,1,2,3", 6.0, c1)
+T8 = launcher("T8", "asm", "0,1,2,3,4,5,6,7", 3.0, c2, at=1.5)
+S = b.add("S", "py", c1, seconds=2.0, device=0, at=3.0)
+b.run(jobs=[L, T8, S])
+b.check_results([L, T8, S])
+b.lap()
+l_end = max(s[1] for s in spans(L)) if spans(L) else 0
+t_start = sorted(s[0] for s in spans(T8))
+early, late = [t for t in t_start if t < l_end - 0.05], [t for t in t_start if t >= l_end - 0.05]
+b.check("F. 8 卡任务来的时候有 4 张卡被占：它的 4 个进程先用上空着的 4 张，另外 4 个等前一个任务结束才上",
+        len(early) == 4 and len(late) == 4 and max(late) - l_end < 1.5,
+        f"前一个任务结束后 {min(late) - l_end:.2f} 到 {max(late) - l_end:.2f} 秒，后 4 个进程开始算" if late else "")
+u_l, u_t = b.cards_used("L"), b.cards_used("T8")
+b.check("F. 8 卡任务最终用满 8 张卡，其中 4 张是前一个任务让出来的", u_t == list(range(8)) and len(u_l) == 4, f"前一个任务用卡{u_l}")
+u_s = b.cards_used("S")
+b.check("F. 在它后面来的小任务没有去占它还在等的那 4 张卡（用的是它已经用完让出来的卡），也没有拖慢它",
+        bool(S.result) and len(u_s) == 1 and not set(u_s) & set(u_l) and max(late) - l_end < 1.5,
+        f"小任务用卡{u_s}，等了 {S.result['first_use_s']:.1f} 秒" if S.result else "")
+
+# H. a container that is only given two of the cards: its jobs must still see exactly those two
+two = ("/dev/kfd", "/dev/dri/renderD128", "/dev/dri/renderD136")
+plain2 = b.container("k3", gated=False, devices=two)
+P = b.add("P", "py", plain2, seconds=1.0, device=1)
+b.run(jobs=[P])
+mine = b.container("k4", devices=two)
+Q0 = b.add("Q0", "py", mine, seconds=3.0, device=0)
+Q1 = b.add("Q1", "hip", mine, seconds=3.0, device=0)
+Q2 = b.add("Q2", "asm", mine, seconds=3.0, device=0, at=0.5)
+b.run(jobs=[Q0, Q1, Q2])
+b.check_results([P, Q0, Q1, Q2])
+r = b.referee_stop()
+b.check_exclusive()
+seen0 = (P.result or {}).get("cards_seen")
+seen1 = (Q0.result or {}).get("cards_seen")
+uq = sorted({c for l in ("Q0", "Q1", "Q2") for c in b.cards_used(l)})
+b.check("H. 只给了 2 张卡的容器：有门卫时程序看到的也正好是 2 张（和没门卫时一样）", seen0 == 2 and seen1 == 2,
+        f"没门卫 {seen0} 张，有门卫 {seen1} 张")
+b.check("H. 它的 3 个任务只用到给它的那 2 张卡，第 3 个排队", uq == [0, 1] and not together([b.span(j) for j in (Q0, Q1, Q2) if b.span(j)]),
+        f"用到的物理卡 {uq}")
+errs = [e for e in b.events_list() if e["ev"] in ("error", "view_failed")]
+b.check("整个过程门卫没有报过内部错误", not errs, str(errs[:2]) if errs else "")
+b.cleanup()
+b.gate_stop()
+sys.exit(b.finish())

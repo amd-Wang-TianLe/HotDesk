@@ -1,0 +1,235 @@
+"""Which command does a process belong to?
+
+HotDesk shares cards between *jobs*. A job is one command issued by an agent (or by a person):
+the whole process tree that command started, however many processes, sessions or background
+children it has. Two commands are two jobs even when the same agent program issued them in
+parallel.
+
+How a job is found for a process that reaches the gate:
+
+  1. Walk up its parent chain inside the container.
+  2. Stop at the nearest "spawner": a program whose children are separate commands -
+     an agent harness (Claude Code, Codex, Gemini CLI ...), a terminal multiplexer, or the
+     container's init-like process 1 (which also adopts orphaned background jobs).
+  3. The child of that spawner on the chain is the job's root. With no spawner on the chain
+     the root is the top-most process of the container on that chain (process 1, or the
+     process a ``docker exec`` started).
+  4. The job is named after the root's session when the command got a session of its own
+     (agent harnesses give every command a new session; background children that outlive the
+     command's shell keep that session id), otherwise after the root process itself.
+
+Everything is read from /proc of the host; nothing is asked of the process.
+"""
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass, field
+
+# A process whose direct children are separate commands. Matched against the basename of the
+# program (argv[0], or argv[1] when argv[0] is an interpreter) and against the executable path.
+DEFAULT_HARNESS_NAMES = (
+    "claude", "codex", "gemini", "opencode", "aider", "openhands", "goose", "cursor-agent",
+    "mini-swe-agent", "sweagent", "swe-agent",
+    "tmux", "tmux: server", "screen", "sshd", "ttyd", "jupyter-lab", "jupyter-notebook",
+)
+DEFAULT_HARNESS_REGEX = (
+    r"/claude/versions/[0-9][0-9.]*$",                 # Claude Code's versioned binary
+    r"@anthropic-ai/claude-code/cli\.js$",
+    r"@google/gemini-cli/",
+    r"@openai/codex/",
+)
+INTERPRETERS = ("python", "python3", "node", "bun", "deno", "ruby", "perl")
+# Process 1 of a container that only waits: its children are the entry command, docker's
+# reparented orphans, nothing it launched as "its job".
+# Programs that only start another program: skipped when naming what a job "is".
+WRAPPERS = ("bash", "sh", "zsh", "dash", "fish", "ksh", "env", "timeout", "nohup", "setsid", "sudo", "time", "nice",
+            "ionice", "stdbuf", "taskset", "numactl", "xargs", "tini", "docker-init", "dumb-init", "script", "unbuffer")
+INIT_NAMES = ("docker-init", "tini", "dumb-init", "init", "systemd", "s6-svscan", "runsvdir",
+              "supervisord", "sleep", "tail", "cat", "pause", "catatonit")
+
+
+@dataclass
+class Proc:
+    pid: int
+    start: int                 # start time in clock ticks: (pid, start) never repeats
+    ppid: int
+    sid: int
+    pgid: int
+    comm: str
+    argv: list
+    exe: str
+    container: str
+    ns_pid: int                # pid as seen inside the innermost pid namespace
+    ns_depth: int              # how many pid namespaces deep (1 = host, 2 = an ordinary container)
+
+    @property
+    def ident(self) -> tuple:
+        return (self.pid, self.start)
+
+
+class ProcReader:
+    """Reads what we need about a process from /proc. Replaced by a fake in unit tests."""
+
+    def read(self, pid: int) -> Proc | None:
+        try:
+            with open(f"/proc/{pid}/stat", "rb") as f:
+                raw = f.read().decode("utf-8", "replace")
+            rp = raw.rindex(")")
+            comm = raw[raw.index("(") + 1:rp]
+            rest = raw[rp + 2:].split()
+            ppid, pgid, sid, start = int(rest[1]), int(rest[2]), int(rest[3]), int(rest[19])
+            ns_pid, ns_depth = pid, 1
+            with open(f"/proc/{pid}/status") as f:
+                for line in f:
+                    if line.startswith("NSpid:"):
+                        parts = line.split()[1:]
+                        ns_pid, ns_depth = int(parts[-1]), len(parts)
+                        break
+            with open(f"/proc/{pid}/cgroup") as f:
+                container = container_of(f.read())
+            try:
+                with open(f"/proc/{pid}/cmdline", "rb") as f:
+                    argv = [a.decode("utf-8", "replace") for a in f.read().split(b"\0") if a]
+            except OSError:
+                argv = []
+            try:
+                exe = os.readlink(f"/proc/{pid}/exe")
+            except OSError:
+                exe = ""
+            return Proc(pid, start, ppid, sid, pgid, comm, argv, exe, container, ns_pid, ns_depth)
+        except (OSError, ValueError, IndexError):
+            return None
+
+    def tgid(self, tid: int) -> int:
+        try:
+            with open(f"/proc/{tid}/status") as f:
+                for line in f:
+                    if line.startswith("Tgid:"):
+                        return int(line.split()[1])
+        except (OSError, ValueError):
+            pass
+        return tid
+
+
+def name_of(key) -> str:
+    """Short text form of a job key or agent key."""
+    if not isinstance(key, tuple):
+        return str(key)
+    return f"{key[0][:12]}:{key[1]}{key[2]}"
+
+
+_CG = re.compile(r"(?:docker-|/docker/|cri-containerd-|/kubepods[^\n]*/)([0-9a-f]{64})")
+
+
+def container_of(cgroup_text: str) -> str:
+    """Container id from the content of /proc/<pid>/cgroup ('' when not in a container)."""
+    m = _CG.search(cgroup_text)
+    return m.group(1) if m else ""
+
+
+@dataclass
+class Job:
+    """Result of recognising a process: which job, and what we know about it."""
+    key: tuple                       # (container, "s", session id) or (container, "p", pid, start)
+    container: str
+    root: Proc
+    spawner: Proc | None             # the agent program (or init) that issued the command
+    agent: tuple                     # groups the jobs of one agent: (container, "h", pid, start) of the agent
+                                     # program, or (container, "c", "") for commands issued from outside
+    label: str                       # the root's command line, for people
+    sig: str = ""                    # what kind of job: the first real program under the root (stable across runs)
+    chain: list = field(default_factory=list)   # idents from the process up to the root
+
+
+class Recognizer:
+    def __init__(self, reader: ProcReader | None = None, harness_names=DEFAULT_HARNESS_NAMES,
+                 harness_regex=DEFAULT_HARNESS_REGEX, extra_regex=()):
+        self.r = reader or ProcReader()
+        self.names = set(harness_names)
+        self.regex = [re.compile(x) for x in tuple(harness_regex) + tuple(extra_regex)]
+        # what we have seen: ident -> Proc. Lets the walk continue through a parent that has
+        # exited since (a background child is re-parented to process 1 when its launcher exits).
+        self.seen: dict[tuple, Proc] = {}
+        self.parent_of: dict[tuple, tuple] = {}
+
+    # ---- classification ---------------------------------------------------------------
+    def program(self, p: Proc) -> str:
+        """Name of the program a process runs: argv[0], or the script when argv[0] is an interpreter."""
+        if not p.argv:
+            return p.comm
+        a0 = os.path.basename(p.argv[0])
+        if a0.rstrip("0123456789.") in INTERPRETERS:
+            for a in p.argv[1:]:
+                if a == "-m":
+                    continue
+                if not a.startswith("-"):
+                    return os.path.basename(a)
+            return a0
+        return a0
+
+    def is_harness(self, p: Proc) -> bool:
+        if p.comm in self.names or self.program(p) in self.names:
+            return True
+        hay = [p.exe] + p.argv[:3]
+        return any(rx.search(h) for rx in self.regex for h in hay if h)
+
+    def is_init(self, p: Proc) -> bool:
+        return p.ns_pid == 1 and p.ns_depth == 2 and (p.comm in INIT_NAMES or self.program(p) in INIT_NAMES)
+
+    def is_spawner(self, p: Proc) -> bool:
+        return self.is_harness(p) or self.is_init(p)
+
+    # ---- the walk ---------------------------------------------------------------------
+    def note(self, p: Proc, parent: Proc | None) -> None:
+        self.seen[p.ident] = p
+        if parent is not None and not self.is_init(parent):
+            self.parent_of[p.ident] = parent.ident        # remember the launcher, not the adopter
+        if len(self.seen) > 200000:                        # bounded memory on very long runs
+            for k in list(self.seen)[:50000]:
+                self.seen.pop(k, None)
+                self.parent_of.pop(k, None)
+
+    def _parent(self, p: Proc) -> Proc | None:
+        """The process that launched p: its live parent, or the remembered one if p was re-parented."""
+        live = self.r.read(p.ppid) if p.ppid > 0 else None
+        remembered = self.parent_of.get(p.ident)
+        if remembered and (live is None or self.is_init(live)) and remembered in self.seen:
+            was = self.seen[remembered]
+            if live is None or was.ident != live.ident:
+                return was
+        return live
+
+    def identify(self, tid: int) -> Job | None:
+        p = self.r.read(self.r.tgid(tid))
+        if p is None:
+            return None
+        container = p.container
+        chain, spawner, cur = [p], None, p
+        for _ in range(64):
+            par = self._parent(cur)
+            if par is None or par.container != container:
+                break                                   # left the container: cur is a top-level process
+            self.note(cur, par)
+            if self.is_spawner(par):
+                spawner = par
+                break
+            chain.append(par)
+            cur = par
+        root = chain[-1]
+        self.note(root, spawner)
+        own_session = root.sid != 0 and (spawner is None or root.sid != spawner.sid)
+        if spawner is None and root.sid != root.pid and root.ns_pid != 1:
+            own_session = False                         # top-level process that inherited a session
+        key = (container, "s", root.sid) if own_session else (container, "p", root.pid, root.start)
+        # Who issued it: the agent program, or - for commands that came in from outside (docker exec,
+        # the container's own process tree) - "whoever uses this container from outside".
+        agent = (container, "h", spawner.pid, spawner.start) if spawner is not None and self.is_harness(spawner) \
+            else (container, "c", "")
+        sig = " ".join(p.argv)[:300]
+        for c in reversed(chain):                       # from the root down: skip shells and other wrappers
+            if os.path.basename(c.argv[0] if c.argv else c.comm).lstrip("-") not in WRAPPERS:
+                sig = " ".join(c.argv)[:300]
+                break
+        return Job(key, container, root, spawner, agent, " ".join(root.argv)[:200] or root.comm,
+                   sig, [c.ident for c in chain])

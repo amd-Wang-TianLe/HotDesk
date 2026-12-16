@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Scenario "things going wrong": jobs killed or crashing while waiting or while on the card,
+a container removed under its jobs, the gatekeeper's deciding half restarted while jobs wait,
+and a container HotDesk does not manage using a card.
+"""
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from lib import KINDS, PREFIX, Bench, same_speed, serial, sh  # noqa: E402
+
+b = Bench("s07_faults", "异常：任务被杀或崩溃、容器被删、门卫重启、有外人在用卡")
+b.gate_start("--no-spread")          # about queueing on one card: keep the cards' real numbers
+f1, f2 = b.container("f1"), b.container("f2")
+b.referee_start()
+
+
+def ev(kind):
+    return [e for e in b.events_list() if e["ev"] == kind]
+
+
+def started_after(j, t, slack=1.5):
+    """The job began computing within ``slack`` seconds after time t (and not before)."""
+    return bool(j.result) and -0.05 < j.result["t_loop0"] - t < slack
+
+
+# A. killed while WAITING: its place in the queue disappears, the others are not disturbed
+H = b.add("H", "hip", f1, seconds=5.0)
+W1 = b.add("W1", "py", f2, seconds=2.0, at=0.5)          # will be killed while waiting
+W2 = b.add("W2", "asm", f1, seconds=2.0, at=1.0)
+W5 = b.add("W5", "pyc", f2, seconds=2.0, at=1.2)         # compiles first, then queues behind W2
+h = b.start()
+b.at(3.0)
+b.kill_in(f2, "W1")
+b.wait(h)
+b.check_results([H, W2, W5])
+b.check("A. 再后面那个“先编译后跑”的任务也照常排到", bool(W5.result) and bool(W2.result) and started_after(W5, W2.result["t_loop0"] + W2.result["loop_s"]),
+        f"前一个任务算完后 {W5.result['t_loop0'] - W2.result['t_loop0'] - W2.result['loop_s']:.2f} 秒开始" if W5.result and W2.result else "")
+b.check("A. 在门口等的任务被杀：它自己退出（没有卡住）", W1.rc not in (0, None, -999) and W1.t_exit - W1.t_launch < 4.5,
+        f"exit {W1.rc}，活了 {W1.t_exit - W1.t_launch:.1f} 秒")
+b.check("A. 排在它后面的任务照常接上，没有被它留下的位置挡住", started_after(W2, H.result["t_loop0"] + H.result["loop_s"]) if H.result else False,
+        f"上一个任务算完后 {W2.result['t_loop0'] - H.result['t_loop0'] - H.result['loop_s']:.2f} 秒开始" if W2.result and H.result else "")
+
+# B. killed while ON THE CARD: the card comes back at once
+H2 = b.add("H2", "hip", f1, seconds=30.0)                # on the card within a fraction of a second; killed at 4 s
+W3 = b.add("W3", "py", f2, seconds=2.0, at=1.0)          # reaches the gate about 1.5 s later (import) and waits
+h = b.start()
+b.at(4.0)
+t_kill = time.time()
+b.kill_in(f1, "H2")
+b.wait(h)
+b.check_results([W3])
+b.check("B. 占着卡的任务被杀：等的任务马上接上", started_after(W3, t_kill),
+        f"杀掉之后 {W3.result['t_loop0'] - t_kill:.2f} 秒开始算" if W3.result else "")
+
+# C. a job that crashes by itself while on the card (segmentation fault after 2 s)
+crash = "import ctypes, time, torch; x = torch.zeros(1 << 20, device='cuda:0'); torch.cuda.synchronize(); time.sleep(2); ctypes.string_at(0)"
+CR = b.add("CR", "py", f1, iters=0, argv=["python3", "-c", crash + "  # --label CR "])
+W4 = b.add("W4", "bin", f2, seconds=2.0, at=3.0)         # arrives when the crashing job is already on the card
+h = b.start()
+b.wait(h)
+b.check_results([W4])
+b.check("C. 占着卡的任务自己崩溃（段错误）：卡还回来，等的任务接上", CR.rc not in (0, None) and started_after(W4, CR.t_exit, 2.0),
+        f"崩溃的任务 exit {CR.rc}；之后 {W4.result['t_loop0'] - CR.t_exit:.2f} 秒下一个开始算" if W4.result and CR.t_exit else "")
+
+# D. the whole container is removed while one of its jobs is on the card and another waits
+f3 = b.container("f3")
+H3 = b.add("H3", "hip", f3, seconds=30.0)
+W5 = b.add("W5", "py", f3, seconds=30.0, at=0.5)         # same container, waiting
+W6 = b.add("W6", "asm", f2, seconds=2.0, at=1.0)         # another container, waiting behind both
+h = b.start()
+b.at(4.0)
+t_rm = time.time()
+sh(["docker", "rm", "-f", f3])
+b.containers.remove(f3)
+b.wait(h)
+b.check_results([W6])
+b.check("D. 整个容器被删（里面一个任务在卡上、一个在等）：别的容器里等的任务接上", started_after(W6, t_rm, 3.0),
+        f"删容器之后 {W6.result['t_loop0'] - t_rm:.2f} 秒开始算" if W6.result else "")
+
+# E. the deciding half of the gatekeeper is restarted while one job is on the card and others wait
+H4 = b.add("H4", "hip", f1, seconds=9.0)
+W7 = b.add("W7", "asm", f2, seconds=2.0, at=0.5)
+W8 = b.add("W8", "py", f1, seconds=2.0, at=1.0)
+h = b.start()
+b.at(3.0)
+b.gate_stop()                                             # daemon gone; the keeper stays
+t_down = time.time()
+W9 = b.add("W9", "bin", f2, seconds=2.0)                  # arrives at the gate while nobody decides
+Q = b.add("Q", "hip", f1, seconds=2.0, device=5)          # wants a free card while nobody decides
+h2 = b.start([W9, Q])
+time.sleep(3.0)
+down_ok = all(j.rc is None for j in (W7, W8, W9, Q))      # nobody failed, nobody slipped through
+b.gate_start("--no-spread", keep_events=True)
+t_up = time.time()
+b.wait(h + h2)
+b.check_results([H4, W7, W8, W9, Q])
+b.check("E. 门卫的决策进程停掉 3 秒：这期间等着的和新来的任务都只是继续等，没有报错，也没有溜进去", down_ok)
+b.check("E. 重启前就在卡上的任务不受影响", bool(H4.result) and abs(H4.result["iter_ms"]["p50"] / b.calib["hip"]["p50_ms"] - 1) < 0.1,
+        f"每步 {H4.result['iter_ms']['p50']:.4f} ms" if H4.result else "")
+serial(b, [H4, W7, W8, W9], "E. 重启之后排队顺序没乱：按到门口的先后一个接一个")
+b.check("E. 停机期间来的、要一张空卡的任务，决策进程回来后立刻放行", bool(Q.result) and Q.result["t_loop0"] - t_up < 2.5,
+        f"决策进程回来后 {Q.result['t_loop0'] - t_up:.2f} 秒开始算" if Q.result else "")
+res = ev("resumed")
+b.check("E. 决策进程重启时认回了已经在卡上的任务", bool(res) and res[-1]["adopted"] >= 1, str({k: res[-1][k] for k in ("adopted", "parked_calls")}) if res else "")
+
+# F. a container that HotDesk does not manage is using card 0
+plain = b.container("fx", gated=False)
+OUT = b.add("OUT", "py", plain, seconds=5.0)              # not gated: starts at once
+G0 = b.add("G0", "hip", f1, seconds=2.0, at=2.0)          # managed job, same card: must wait for the outsider
+G1 = b.add("G1", "asm", f2, seconds=2.0, device=1, at=2.0)   # managed job, other card: not affected
+h = b.start()
+b.wait(h)
+b.check_results([OUT, G0, G1])
+b.check("F. 不归门卫管的容器在用第 0 张卡：要用这张卡的任务等它走了才上", bool(OUT.result and G0.result) and
+        G0.result["t_loop0"] > OUT.result["t_loop0"] + OUT.result["loop_s"] - 0.05,
+        f"第一次用卡花了 {G0.result['first_use_s']:.2f} 秒" if G0.result else "")
+b.check("F. 用别的卡的任务不受影响", bool(G1.result) and G1.result["first_use_s"] < 2.0, f"{G1.result['first_use_s']:.2f} 秒" if G1.result else "")
+b.referee_stop()
+b.check_exclusive()
+errs = ev("error")
+b.check("整个过程门卫自己没有报过内部错误", not errs, str(errs[:2]) if errs else "")
+b.cleanup()
+b.gate_stop()
+sys.exit(b.finish())

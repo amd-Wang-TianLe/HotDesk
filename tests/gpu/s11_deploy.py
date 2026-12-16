@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""Scenario "deployed as one container": HotDesk started the way the README says
+(deploy/hotdesk-container.sh), not by the test bench. Checks that it works that way, and what
+happens when its parts are restarted or the whole thing is removed.
+
+  A  three jobs from two containers queue on one card; `hotdesk status` shows it
+  B  the daemon inside is killed while a job waits: it is started again, nothing is lost
+  C  a home-made workflow that is not registered: `hotdesk status` points it out
+  D  the viewer is killed: the views come back by themselves
+     the keeper is killed: what happens to containers started before, and to new ones
+  E  HotDesk is stopped and removed while containers are running
+"""
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from lib import HD, IMAGE, PREFIX, Bench, serial, sh  # noqa: E402
+
+b = Bench("s11_deploy", "部署：按 README 作为一个容器运行；重启它的各部分、卸载它时会怎样")
+b.gate_stop()
+sh(["sudo", "-n", "pkill", "-TERM", "-f", "hotdesk viewer"])
+sh(["sudo", "-n", "pkill", "-f", "hotdesk keeper"])
+time.sleep(1.0)
+sh(["sudo", "-n", "rm", "-f", "/run/hotdesk/seccomp.json", "/run/hotdesk/status.json"])
+NAME = PREFIX + "hotdesk"
+r = sh(["bash", os.path.join(HD, "deploy", "hotdesk-container.sh"), "--", "--no-spread"],
+       env=dict(os.environ, HOTDESK_IMAGE=IMAGE, HOTDESK_NAME=NAME), timeout=120)
+up = b.wait_for(lambda: os.path.exists("/run/hotdesk/status.json") and os.path.exists("/run/hotdesk/seccomp.json"), 30)
+b.check("按 README 起一个容器，HotDesk 就绪", r.returncode == 0 and up, (r.stdout + r.stderr).strip()[-300:])
+b.profile = "/run/hotdesk/seccomp.json"
+b.events = "/run/hotdesk/events.jsonl"
+
+
+def hd(*args):
+    return sh(["docker", "exec", NAME, "python3", "-m", "hotdesk", *args])
+
+
+def inside(pattern):
+    """pids (host) of a HotDesk part running inside its container."""
+    return [int(x) for x in sh(["pgrep", "-f", f"[-]m hotdesk {pattern}"]).stdout.split()]
+
+
+c1, c2 = b.container("d1"), b.container("d2")
+b.referee_start()
+
+# A
+A = [b.add("A0", "py", c1, seconds=4.0), b.add("A1", "hip", c2, seconds=4.0, at=0.5), b.add("A2", "asm", c1, seconds=3.0, at=1.0)]
+h = b.start(A)
+b.at(4.5)
+st = hd("status").stdout
+b.wait(h, 120)
+b.check_results(A)
+serial(b, A, "A. 两个容器的 3 个任务用同一张卡：一个接一个算")
+b.check("A. `hotdesk status` 看得到谁在卡上、谁在等", "in use" in st and "waiting:" in st, " / ".join(x.strip()[:70] for x in st.splitlines()[:3]))
+
+# B
+B = [b.add("B0", "hip", c1, seconds=8.0), b.add("B1", "py", c2, seconds=3.0, at=1.0)]
+h = b.start(B)
+b.at(4.0)
+old = inside("daemon")
+sh(["sudo", "-n", "kill", "-9"] + [str(p) for p in old])
+back = b.wait_for(lambda: bool(inside("daemon")) and inside("daemon") != old, 15)
+b.wait(h, 120)
+b.check_results(B)
+serial(b, B, "B. 有任务在等的时候把里面的 daemon 杀掉：它被自动拉起来，等着的任务照常排到")
+b.check("B. daemon 换了一个新进程", back, f"原来 {old}，现在 {inside('daemon')}")
+
+# C
+u = b.harness(c1, "my_workflow.py", "plain", [{"label": "U0", "kind": "hip", "seconds": 5.0}, {"label": "U1", "kind": "py", "seconds": 5.0}], tag="unknown")
+h = b.start([u[0].launched_by])
+time.sleep(4.5)
+st = hd("status").stdout
+b.wait(h, 120)
+b.check_results(u)
+b.check("C. 没登记的自写 workflow 两条命令同时上了一张卡：`hotdesk status` 给出提示，告诉你怎么登记",
+        "note:" in st and "--harness" in st, next((x.strip()[:200] for x in st.splitlines() if x.startswith("note:")), "没有提示"))
+b.referee_stop()
+b.check_exclusive(expect_overlap=(("U0", "U1"),))
+
+# D
+old = inside("viewer")
+sh(["sudo", "-n", "kill", "-9"] + [str(p) for p in old])
+t = time.time()
+healed = b.wait_for(lambda: sh(["docker", "exec", c1, "cat", "/sys/class/kfd/kfd/topology/nodes/1/gpu_id"]).returncode == 0
+                    and inside("viewer") and inside("viewer") != old, 30, 0.3)
+heal_s = time.time() - t
+V0 = b.add("V0", "py", c1, seconds=2.0)
+b.run(jobs=[V0], timeout=60)
+r = sh(["docker", "exec", c1, "rocm-smi", "--showuse"])
+b.check("D. viewer 被强杀：它被自动拉起来，之前起的容器里的视图几秒内自己恢复，任务和查卡照常",
+        healed and V0.rc == 0 and V0.checksum == b.reference(V0.n, V0.iters) and r.stdout.count("GPU use") == 8, f"{heal_s:.1f} 秒后恢复")
+# the keeper is killed while an agent inside an old container has a job on the card and issues another one afterwards
+b.referee_start()
+k = b.harness(c1, "claude", "claude", [{"label": "K0", "kind": "py", "seconds": 9.0},
+                                       {"label": "K1", "kind": "hip", "seconds": 2.0, "at": 6.0}], tag="claude-k")
+h = b.start([k[0].launched_by])
+b.at(3.5)
+old = inside("keeper")
+sh(["sudo", "-n", "kill", "-9"] + [str(p) for p in old])
+back = b.wait_for(lambda: bool(inside("keeper")) and inside("keeper") != old, 15)
+b.wait(h, 120)
+b.check_results(k)
+serial(b, k, "D. keeper 被强杀时容器里的 agent 有任务在卡上、之后又发了一条命令：两个任务都正常，照常一个接一个算")
+ev = b.events_list()
+lost = [e for e in ev if e["ev"] == "keeper_lost"]
+came = [e for e in ev if e["ev"] == "keeper_back"]
+b.check("D. keeper 被自动拉起来，daemon 把手里那份句柄交还给它（各容器的门一直没断）",
+        back and bool(lost) and bool(came) and came[-1]["handed_back"] >= 1,
+        f"daemon 保住了 {lost[-1]['descriptors_kept'] if lost else '?'} 个句柄，交还了 {came[-1]['handed_back'] if came else '?'} 个")
+D1 = b.add("D1", "hip", c1, seconds=2.0)
+c3 = b.container("d3")
+D2 = b.add("D2", "asm", c3, seconds=2.0, at=0.3)
+b.run(jobs=[D1, D2], timeout=60)
+b.check_results([D1, D2])
+serial(b, [D1, D2], "D. 之后旧容器里新的 docker exec、新起的容器都正常，仍然排队")
+b.referee_stop()
+b.check_exclusive()
+
+# E. HotDesk is stopped while managed containers are running, then started again
+E0 = b.add("E0", "py", c3, seconds=6.0)
+h = b.start([E0])
+b.at(4.0)
+t = time.time()
+rm = sh(["docker", "stop", "-t", "30", NAME], timeout=90)
+t_stop = time.time() - t
+b.wait(h, 120)
+log = sh(["docker", "logs", "--tail", "12", NAME])
+warned = "stop those containers first" in (log.stdout + log.stderr)
+b.check("E. 还有归它管的容器在跑就把 HotDesk 停掉：它在日志里说明后果；这时正在算的任务不会卡死",
+        rm.returncode == 0 and warned and E0.rc != -999, f"停止用了 {t_stop:.1f} 秒；当时正在算的任务退出码 {E0.rc}"
+        + ("（结果正确）" if E0.rc == 0 and E0.checksum == b.reference(E0.n, E0.iters) else "（出错：它下一次申请显存的调用失败了）"))
+pid3 = sh(["docker", "inspect", "-f", "{{.State.Pid}}", c3]).stdout.strip()
+left = sh(["sudo", "-n", "grep", "-c", "hotdesk", f"/proc/{pid3}/mountinfo"]).stdout.strip()
+b.check("E. 停掉时它把放进各容器的那层视图收走了", left == "0", f"容器里剩余的挂载点 {left} 个")
+r = sh(["docker", "exec", c3, "true"])
+b.check("E. HotDesk 停着的时候：对归它管的容器 docker exec 会被拒绝（连不上门卫）", r.returncode != 0 and "seccomp agent" in r.stdout + r.stderr,
+        (r.stdout + r.stderr).strip()[-150:])
+plain = b.container("d4", gated=False)
+E2 = b.add("E2", "hip", plain, seconds=2.0)
+b.run(jobs=[E2], timeout=60)
+b.check("E. 没用那个启动参数的容器从头到尾不受影响", E2.rc == 0 and E2.checksum == b.reference(E2.n, E2.iters))
+r = sh(["docker", "start", NAME])
+up = b.wait_for(lambda: sh(["docker", "exec", c3, "true"]).returncode == 0, 30)
+E3 = b.add("E3", "hip", c3, seconds=2.0)
+E4 = b.add("E4", "py", c1, seconds=2.0, at=0.3)
+b.run(jobs=[E3, E4], timeout=60)
+b.check_results([E3, E4])
+serial(b, [E3, E4], "E. 把 HotDesk 再起来：这些容器不用重启，新的 docker exec 又能用卡，仍然排队")
+b.notes["stopped_job"] = {"rc": E0.rc, "stderr": (E0.err or "").strip()[-200:]}
+b.notes["status_note"] = next((x.strip() for x in st.splitlines() if x.startswith("note:")), "")
+b.cleanup()                                           # managed containers first, then HotDesk itself
+sh(["docker", "stop", "-t", "30", NAME])
+sh(["docker", "rm", NAME])
+sys.exit(b.finish())

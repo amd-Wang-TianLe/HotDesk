@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""Job recognition on made-up process trees (no /proc, no GPU):  python3 tests/unit/test_jobs.py"""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+from hotdesk.jobs import Proc, Recognizer  # noqa: E402
+
+C = "c" * 64          # the container
+D = "d" * 64          # another container
+
+
+class Fake:
+    """A process table: add(pid, ppid, sid, argv, ...)."""
+
+    def __init__(self):
+        self.t = {}
+
+    def add(self, pid, ppid, sid, argv, container=C, ns_pid=None, ns_depth=2, comm=None):
+        a = argv.split()
+        self.t[pid] = Proc(pid, 1000 + pid, ppid, sid, sid, comm or os.path.basename(a[0])[:15], a, "/usr/bin/" + os.path.basename(a[0]),
+                           container, ns_pid if ns_pid is not None else pid, ns_depth)
+        return self
+
+    def kill(self, pid, adopt_by):
+        del self.t[pid]
+        for p in self.t.values():
+            if p.ppid == pid:
+                p.ppid = adopt_by
+
+    def read(self, pid):
+        return self.t.get(pid)
+
+    def tgid(self, tid):
+        return tid
+
+
+def base():
+    f = Fake()
+    f.add(50, 1, 50, "/usr/bin/containerd-shim-runc-v2 -id x", container="", ns_depth=1)
+    f.add(100, 50, 100, "/sbin/docker-init -- sleep infinity", ns_pid=1, comm="docker-init")
+    f.add(101, 100, 100, "sleep infinity")
+    return f
+
+
+def check(name, cond):
+    print(("ok   " if cond else "FAIL ") + name)
+    return cond
+
+
+ok = True
+
+# 1. Claude Code: two parallel tool calls, each its own session; one of them starts a launcher
+#    whose 3 workers each open their own session (seen on a real machine).
+f = base()
+f.add(200, 50, 200, "claude -p --dangerously-skip-permissions")
+f.add(300, 200, 300, "/bin/bash -c source snapshot.sh && bash ut.sh")
+f.add(301, 300, 300, "bash ut.sh")
+f.add(302, 301, 300, "python3 unittest.py --correctness")
+for i in range(3):
+    f.add(310 + i, 302, 310 + i, "/usr/bin/python3 mp_harness.py serve")
+f.add(400, 200, 400, "/bin/bash -c python3 bench.py")
+f.add(401, 400, 400, "python3 bench.py")
+r = Recognizer(f)
+j = [r.identify(310 + i) for i in range(3)]
+k = r.identify(401)
+ok &= check("claude: workers with their own sessions are one job", len({x.key for x in j}) == 1 and j[0].key == (C, "s", 300))
+ok &= check("claude: the job's root is the tool call's shell", j[0].root.pid == 300 and j[0].spawner.pid == 200)
+ok &= check("claude: a parallel tool call is a different job", k.key == (C, "s", 400) and k.key != j[0].key)
+ok &= check("claude: both belong to the same agent", k.agent == j[0].agent == (C, "h", 200, 1200))
+
+# 2. the tool call's shell exits, the background job is adopted by docker-init
+f.kill(300, adopt_by=100)
+j2 = r.identify(311)
+ok &= check("detached job seen before: still the same job", j2.key == (C, "s", 300))
+r2 = Recognizer(f)                       # a recogniser that never saw the shell alive
+j3 = r2.identify(312)
+ok &= check("detached job never seen before: same job by session", j3.key == (C, "s", 300) and j3.root.pid == 301)
+
+# 3. two sub-agents of ONE claude process (same parent), and a second claude process
+f = base()
+f.add(200, 50, 200, "claude --dangerously-skip-permissions")
+f.add(210, 50, 210, "/home/u/.local/share/claude/versions/2.1.347 --agent-id b1@x", comm="2.1.347")
+f.add(300, 200, 300, "zsh -c python3 a.py"); f.add(301, 300, 300, "python3 a.py")
+f.add(320, 200, 320, "zsh -c python3 b.py"); f.add(321, 320, 320, "python3 b.py")
+f.add(340, 210, 340, "zsh -c python3 c.py"); f.add(341, 340, 340, "python3 c.py")
+r = Recognizer(f)
+a, b, c = r.identify(301), r.identify(321), r.identify(341)
+ok &= check("sub-agents of one claude: different jobs, same agent", a.key != b.key and a.agent == b.agent)
+ok &= check("a claude started by version path is recognised; other agent", c.spawner.pid == 210 and c.agent != a.agent)
+
+# 4. no agent at all: docker exec python launcher with workers; another docker exec
+f = base()
+f.add(500, 50, 500, "python3 run_all.py")
+for i in range(4):
+    f.add(510 + i, 500, 510 + i, "python3 worker.py --rank %d" % i)
+f.add(600, 50, 600, "bash -c python3 other.py"); f.add(601, 600, 600, "python3 other.py")
+r = Recognizer(f)
+w = [r.identify(510 + i) for i in range(4)]
+ok &= check("docker exec launcher + workers: one job", len({x.key for x in w}) == 1 and w[0].root.pid == 500)
+ok &= check("another docker exec: another job", r.identify(601).key != w[0].key)
+ok &= check("commands that came in from outside: one agent per container", r.identify(601).agent == w[0].agent == (C, "c", ""))
+f.add(650, 50, 650, "claude"); f.add(660, 650, 660, "bash -c python3 z.py"); f.add(661, 660, 660, "python3 z.py")
+ok &= check("an agent program in the same container is a different agent", Recognizer(f).identify(661).agent == (C, "h", 650, 1650))
+
+# 5. process 1 of the container is itself the launcher (docker run img python train.py)
+f = Fake()
+f.add(50, 1, 50, "/usr/bin/containerd-shim-runc-v2 -id x", container="", ns_depth=1)
+f.add(700, 50, 700, "python3 train.py", ns_pid=1)
+f.add(710, 700, 700, "python3 train.py --worker 0"); f.add(711, 700, 700, "python3 train.py --worker 1")
+r = Recognizer(f)
+ok &= check("process 1 is the launcher: its workers are one job", r.identify(710).key == r.identify(711).key and r.identify(710).root.pid == 700)
+
+# 6. a harness that does not open sessions (registered by name), and an unknown one
+f = base()
+f.add(800, 50, 800, "python3 my_workflow.py")
+f.add(810, 800, 800, "/bin/sh -c python3 t1.py"); f.add(811, 810, 800, "python3 t1.py")
+f.add(820, 800, 800, "/bin/sh -c python3 t2.py"); f.add(821, 820, 800, "python3 t2.py")
+r = Recognizer(f)
+ok &= check("unknown workflow program: its commands are one job", r.identify(811).key == r.identify(821).key)
+r = Recognizer(f, extra_regex=(r"my_workflow\.py$",))
+x, y = r.identify(811), r.identify(821)
+ok &= check("after registering it: separate jobs, same agent", x.key != y.key and x.key[1] == "p" and x.agent == y.agent)
+
+# 7. tmux panes; codex; gemini; same pids in another container do not mix
+f = base()
+f.add(900, 100, 900, "tmux new -d", comm="tmux: server")
+f.add(910, 900, 910, "-bash"); f.add(911, 910, 910, "python3 p1.py")
+f.add(920, 900, 920, "-bash"); f.add(921, 920, 920, "python3 p2.py")
+f.add(930, 50, 930, "codex exec task"); f.add(931, 930, 931, "bash -lc python3 q.py"); f.add(932, 931, 931, "python3 q.py")
+f.add(940, 50, 940, "node /usr/lib/node_modules/@google/gemini-cli/dist/index.js"); f.add(941, 940, 941, "bash -c python3 g.py"); f.add(942, 941, 941, "python3 g.py")
+f.add(950, 50, 950, "python3 x.py", container=D)
+r = Recognizer(f)
+ok &= check("tmux: each pane is its own job", r.identify(911).key != r.identify(921).key)
+ok &= check("codex and gemini are recognised as agents", r.identify(932).spawner.pid == 930 and r.identify(942).spawner.pid == 940)
+ok &= check("a script called gemini.py is not an agent", not r.is_harness(Proc(1, 1, 1, 1, 1, "python3", ["python3", "gemini.py"], "/usr/bin/python3", C, 5, 2)))
+ok &= check("other container: other job", r.identify(950).key[0] == D)
+
+# 8. what kind of job: the first real program under the root, the same for every run of that command
+f = base()
+f.add(200, 50, 200, "claude -p")
+f.add(300, 200, 300, "/bin/bash -c source /x/snapshot-1.sh && eval 'bash ut.sh' && pwd >| /tmp/claude-ab12-cwd")
+f.add(301, 300, 300, "bash ut.sh"); f.add(302, 301, 300, "timeout 600 python3 unittest.py --tp 4"); f.add(303, 302, 300, "python3 unittest.py --tp 4")
+f.add(310, 303, 310, "python3 worker.py --rank 0"); f.add(311, 303, 311, "python3 worker.py --rank 1")
+f.add(400, 200, 400, "/bin/bash -c source /x/snapshot-2.sh && eval 'bash ut.sh' && pwd >| /tmp/claude-zz99-cwd")
+f.add(401, 400, 400, "bash ut.sh"); f.add(402, 401, 400, "timeout 600 python3 unittest.py --tp 4"); f.add(403, 402, 400, "python3 unittest.py --tp 4")
+f.add(410, 403, 410, "python3 worker.py --rank 0")
+r = Recognizer(f)
+a, b, c = r.identify(310), r.identify(311), r.identify(410)
+ok &= check("kind of job = the launcher, not the shell wrapping it", a.sig == "python3 unittest.py --tp 4" and a.sig == b.sig)
+ok &= check("a second run of the same command (other shell, other temp file) is the same kind", c.sig == a.sig and c.key != a.key)
+
+print("ALL OK" if ok else "SOME FAILED")
+sys.exit(0 if ok else 1)
