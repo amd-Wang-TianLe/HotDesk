@@ -274,6 +274,22 @@ class Viewer:
             return self.unmount(m["container"])
         if op == "ping":
             return {"ok": True}
+        if op == "sizes":                              # how big our tables are (and, when asked for at start, where memory goes)
+            out = {"ok": True, "seen": len(self.recog.seen), "parent_of": len(self.recog.parent_of), "agents": len(self._agents),
+                   "orders": len(self.orders) if self.default is None else 0, "pid_agent": len(self.pid_agent),
+                   "looks": len(self.looks.data), "quiet": len(self._quiet),
+                   "views": {c[:12]: {"inodes": len(v.ino), "lookups": len(v.nlookup), "tids": len(v.tid_cache), "requests": v.requests}
+                             for c, v in self.views.items()}}
+            try:
+                import tracemalloc
+                if tracemalloc.is_tracing():
+                    snap = tracemalloc.take_snapshot()
+                    out["traced_mb"] = round(sum(s.size for s in snap.statistics("filename")) / 1e6, 2)
+                    out["top"] = [f"{s.traceback[0].filename.split('/')[-1]}:{s.traceback[0].lineno} {s.size / 1e6:.2f} MB in {s.count} blocks"
+                                  for s in snap.statistics("lineno")[:14]]
+            except Exception as e:
+                out["top"] = [repr(e)]
+            return out
         if op == "status":
             return {"ok": True, "containers": {c[:12]: {"requests": v.requests, "hidden": sorted(v.hidden)} for c, v in self.views.items()},
                     "orders": len(self.orders) if self.default is None else "default", "gpu_entries": self.topo.gpu,
@@ -313,6 +329,9 @@ class Viewer:
                     pass
 
     def run(self) -> None:
+        if os.environ.get("HOTDESK_TRACEMALLOC"):         # diagnostics: the "sizes" command then also says where memory goes
+            import tracemalloc
+            tracemalloc.start(1)
         signal.signal(signal.SIGTERM, lambda *_: setattr(self, "stop", True))
         signal.signal(signal.SIGINT, lambda *_: setattr(self, "stop", True))
         t_sweep = time.monotonic()
@@ -323,6 +342,8 @@ class Viewer:
                     t_sweep = time.monotonic()                                  # (the daemon tells us, unless it was restarted)
                     for pid in [p for p in self.orders if not os.path.exists(f"/proc/{p}")]:
                         self.orders.pop(pid, None)
+                    for v in self.views.values():                               # names of processes that have left the driver
+                        v.purge_gone()
             except Exception:
                 pass
         for c in list(self.views):                  # leave no dead file system behind in running containers

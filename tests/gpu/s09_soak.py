@@ -30,6 +30,8 @@ IDLE = 30
 GATE = ("--idle-lend-s", str(IDLE))
 rng = random.Random(SEED)
 b = Bench("s09_soak", f"长时间混跑：{DUR / 3600:.1f} 小时随机混合，独立检查程序全程盯着")
+if os.environ.get("HOTDESK_TRACEMALLOC"):                # diagnostics run: a fresh viewer that records where its memory goes
+    b.viewer_start(fresh=True)
 b.gate_start(*GATE)
 cs = [b.container(f"m{i}") for i in range(3)]
 plain = b.container("mp", gated=False)
@@ -228,6 +230,11 @@ coexist = [o for o in over if o["both_computing"] == 0 and o["seconds"] > 0.5 an
 b.check("两个任务的队列没有长时间同时挂在一张卡上（借卡的除外）", not coexist,
         "; ".join(f"卡 {o['card']} {o['jobs']} 共存 {o['seconds']} 秒" for o in coexist[:5]))
 foot1 = footprint()
+sizes = b.viewer_sizes()
+print("  viewer tables:", {k: v for k, v in sizes.items() if k not in ("top", "views")}, flush=True)
+print("  viewer views:", sizes.get("views"), flush=True)
+for line in sizes.get("top", []):
+    print("    ", line, flush=True)
 grow = {k: {"fds": foot1.get(k, {}).get("fds", 0) - v["fds"], "rss_mb": foot1.get(k, {}).get("rss_mb", 0) - v["rss_mb"]} for k, v in foot0.items()}
 b.check("门卫的三个进程没有越跑越大：打开的描述符没有增加，内存增长有限",
         all(k in foot1 for k in foot0) and all(g["fds"] <= 12 and g["rss_mb"] <= 150 for g in grow.values()),
@@ -242,7 +249,7 @@ b.notes["soak"] = {"seconds": DUR, "seed": SEED, "commands": total, "by_what": b
                    "p50": round(sorted(waits)[len(waits) // 2], 3) if waits else 0,
                    "p90": round(sorted(waits)[int(len(waits) * 0.9)], 3) if waits else 0, "over_10s": sum(w > 10 for w in waits)},
                    "kinds": {k: sum(1 for j in jobs if j.kind == k) for k in list(KINDS) + ["probe"]}, "daemon_stats": st,
-                   "footprint": {"start": foot0, "end": foot1}}
+                   "footprint": {"start": foot0, "end": foot1}, "viewer_sizes": sizes}
 b.cleanup()
 b.gate_stop()
 left = [x for x in sh(["sudo", "-n", "find", "/sys/fs/cgroup", "-maxdepth", "6", "-name", "hotdesk.pause.*"]).stdout.split() if x]

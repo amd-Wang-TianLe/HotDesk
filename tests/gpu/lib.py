@@ -130,13 +130,24 @@ class Bench:
             time.sleep(0.5)
         if sh(["pgrep", "-f", "hotdesk viewer"]).returncode != 0:
             log = open(os.path.join(RUN, "viewer.out"), "a")
-            subprocess.Popen(["sudo", "-n", "python3", "-m", "hotdesk", "viewer"], cwd=HD, stdout=log, stderr=subprocess.STDOUT,
+            diag = ["env", "HOTDESK_TRACEMALLOC=1"] if os.environ.get("HOTDESK_TRACEMALLOC") else []
+            subprocess.Popen(["sudo", "-n", *diag, "python3", "-m", "hotdesk", "viewer"], cwd=HD, stdout=log, stderr=subprocess.STDOUT,
                              stdin=subprocess.DEVNULL, start_new_session=True)
         for _ in range(100):
             if sh(["sudo", "-n", "test", "-S", "/run/hotdesk/viewer.sock"]).returncode == 0:
                 return
             time.sleep(0.05)
         raise RuntimeError("viewer did not come up")
+
+    def viewer_sizes(self) -> dict:
+        """How big the viewer's tables are (see the viewer's "sizes" command)."""
+        code = ("import socket, json; s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET); s.settimeout(20); "
+                "s.connect('/run/hotdesk/viewer.sock'); s.send(json.dumps({'op': 'sizes'}).encode()); print(s.recv(1 << 16).decode())")
+        r = sh(["sudo", "-n", "python3", "-c", code])
+        try:
+            return json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return {"error": (r.stdout + r.stderr)[-200:]}
 
     def gate_start(self, *args: str, keep_events: bool = False, viewer: bool = True) -> None:
         self.gate_stop()

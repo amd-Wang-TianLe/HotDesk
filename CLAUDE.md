@@ -28,7 +28,7 @@ hotdesk/
   devices/amd_kfd.py                     the only device-specific file (ioctl numbers, sysfs paths, status files)
 bin/hotdesk       runs the command line from a checkout
 deploy/           hotdesk-container.sh (run as one container), hotdesk.service (systemd example)
-tests/unit/       no GPU needed: test_jobs, test_policy, test_looks; test_pause needs root + cgroup v2
+tests/unit/       no GPU needed: test_jobs, test_policy, test_looks, test_viewfs; test_pause needs root + cgroup v2
 tests/gpu/        scenarios on real cards (s00 ... s11), lib.py = the bench, run_all.sh
 tests/progs/      five test programs doing the same work (Python, Python-then-compile, HIP, assembly, prebuilt binary)
 tests/probes/     q_all.py (asks about the cards in five ways), inspect_proc.py, early probes
@@ -40,7 +40,7 @@ docs/             user documentation (English), docs/zh-CN/ (Chinese), docs/img/
 ## Running the tests
 
 ```bash
-python3 tests/unit/test_jobs.py && python3 tests/unit/test_policy.py && python3 tests/unit/test_looks.py
+for t in jobs policy looks viewfs; do python3 tests/unit/test_$t.py | tail -1; done
 sudo python3 tests/unit/test_pause.py          # root + cgroup v2
 
 # On a machine with AMD GPUs, docker and sudo (the scenarios start HotDesk and their own containers):
@@ -97,7 +97,7 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
 | a reader saw 1 % utilisation on free cards | another agent's query program touched every card | `s05_queries` part C |
 | "remembers how many cards a command used" never took effect | job records were dropped before the job reached the gate | `s04_cards` part C (checks the event log) |
 | after the keeper died, processes already in containers could not use cards | only the keeper held the notify fds | `s11_deploy` part D |
-| the viewer's memory grew over hours | inode and process tables never shrank | `s09_soak` footprint check |
+| the viewer's memory grew by about 8 MB an hour | names from the driver's process list were never dropped: the kernel keeps them cached and does not ask us to forget them | `tests/unit/test_viewfs.py` (`purge_gone`), `s09_soak` footprint; `HOTDESK_TRACEMALLOC=1` + the viewer's `sizes` command show where memory goes |
 
 ## Pitfalls when testing
 

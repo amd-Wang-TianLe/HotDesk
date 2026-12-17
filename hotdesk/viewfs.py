@@ -163,6 +163,29 @@ class View:
             self.ino[i], self.by_key[key] = key, i
         return i
 
+    def purge_gone(self) -> int:
+        """Drop what we remember about entries of the driver's process list whose process is gone.
+
+        The kernel keeps such names cached for as long as it has memory to spare and never tells us
+        to forget them, so without this the table grows with every process that ever used a card.
+        Numbers are never handed out twice, so a late question about a dropped one is simply
+        answered "no such file"."""
+        alive: dict = {}
+        n = 0
+        for ino, key in list(self.ino.items()):
+            if key[0] != "p" or not key[1]:
+                continue
+            pid = key[1].split("/", 1)[0]
+            if pid not in alive:
+                alive[pid] = os.path.exists(f"{KFD_PROC}/{pid}")
+            if not alive[pid]:
+                del self.ino[ino]
+                self.nlookup.pop(ino, None)
+                if self.by_key.get(key) == ino:
+                    del self.by_key[key]
+                n += 1
+        return n
+
     def _forget(self, ino: int, n: int) -> None:
         """The kernel no longer refers to this inode: its number and the name behind it can go."""
         left = self.nlookup.get(ino, 0) - n
