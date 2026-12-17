@@ -3,7 +3,10 @@
 
     python3 tools/make_diagram.py        ->  docs/img/how-it-runs.svg, docs/img/how-it-runs.zh-CN.svg
 
-One SVG per language, same layout. Colours follow the reader's light / dark setting.
+Top: the real cards and which job is on each. Middle: HotDesk, with the queue of every card.
+Bottom: the containers; for every command the eight cards as that command sees them (its own
+numbering from 0) and which real cards it landed on. One SVG per language, same layout; colours
+follow the reader's light / dark setting.
 """
 import html
 import os
@@ -11,40 +14,53 @@ import os
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs", "img")
 T = {
     "zh-CN": dict(
-        server="一台 GPU 服务器（宿主机）", sketch="示意图：只画了 2 个容器、4 张卡", ca="容器 A", cb="容器 B", unchanged="镜像、程序、agent 都不用改",
-        run="在卡 {} 上算", wait="在门口等卡 0",
-        hd="HotDesk", hd_sub="一个容器（或宿主机上的三个进程）",
-        keeper="保管内核给的通知句柄", daemon="决定谁上哪张卡、谁先等", viewer="容器里查卡时：自己的任务照实，\n别人在用的卡显示成空闲",
-        kernel="Linux 内核 · 显卡驱动", gate="门",
-        s1="① 程序第一次真正要用卡", s2="② 内核先按住这次调用，问 HotDesk", s3="③ 卡空着就放行；有任务在用就让它等",
-        s4="④ 放行后任务直接在卡上算（不再经过 HotDesk）；算完，卡自动收回",
-        card="显卡 {}", busy="{} 在算", queued="tune.py 在等这张卡",
-        flag_cap="起容器时唯一多出来的参数", note="import、配置、编译都不排队；只有真要用卡的那一下才到门口"),
+        server="一台 GPU 服务器", sketch="示意图：8 张卡、3 个容器、4 个 agent",
+        real="实体显卡", real_sub="8 张，真的硬件", card="显卡 {}",
+        hd="HotDesk", hd_sub="门 + 每张卡的队", nowait="没人等", waits="{} 在等",
+        rule1="每条命令第一次真正要用卡时先到这里：卡空着就放行；被占着就排队，轮到了自动继续。",
+        rule2="放行之后任务直接在卡上算，不再经过 HotDesk；算完，卡自动收回给下一个。import、配置、编译都不排队。",
+        c="容器 {}", unchanged="镜像、程序、环境变量都不用改", sees="这条命令看到的 8 张卡",
+        uses="用它的 {} → 实体卡 {}", running="在算",
+        want="要用它的 0–3，现在没有 4 张空卡", queued="在门口排队，轮到自动继续",
+        same="同一个容器里的两个 agent：各自的命令是各自的任务，不用互相商量谁用哪张",
+        two="同一个 agent 并行发的两条命令，也是两个任务",
+        foot="每条命令看到的都是 8 张“空着”的卡，都从 0 开始编号：那是它自己的编号，不是实体卡的编号；别人在用的卡，在它眼里也是空的。",
+        flag_cap="起容器时唯一多出来的参数"),
     "en": dict(
-        server="One GPU server (the host)", sketch="sketch: only 2 containers and 4 cards are drawn", ca="Container A", cb="Container B", unchanged="image, programs and agents unchanged",
-        run="computing on card {}", wait="waiting for card 0",
-        hd="HotDesk", hd_sub="one container (or three processes on the host)",
-        keeper="holds the kernel's notification\nhandles", daemon="decides who gets which card\nand who waits",
-        viewer="status queries in a container: own\njobs as they are, others' cards idle",
-        kernel="Linux kernel · GPU driver", gate="gate",
-        s1="① a program first really uses a card", s2="② the kernel parks that call and asks HotDesk",
-        s3="③ card free: go on; in use: wait",
-        s4="④ let through, the job computes directly on the card (not via HotDesk); the card is taken back when it is done",
-        card="Card {}", busy="{} computing", queued="tune.py waits for this card",
-        flag_cap="the one extra option when a container is started", note="import, configuration and compilation never queue"),
+        server="One GPU server", sketch="sketch: 8 cards, 3 containers, 4 agents",
+        real="Real cards", real_sub="8, the hardware", card="Card {}",
+        hd="HotDesk", hd_sub="gate + queues", nowait="nobody waits", waits="{} waits",
+        rule1="Every command comes here when it first really uses a card: card free - go on; card in use - queue until it is its turn.",
+        rule2="Once let through, a job computes directly on the card, not via HotDesk; when it is done, the card goes to the next one.",
+        rule3="Import, configuration and compilation never queue.",
+        c="Container {}", unchanged="image, programs, environment: unchanged", sees="the 8 cards this command sees",
+        uses="its {} → real {}", running="computing",
+        want="wants its 0-3: no 4 cards free now", queued="queued at the gate",
+        same="Two agents in one container: each one's command is a job of its own; they need not agree on who uses which card",
+        two="Two commands that one agent issues in parallel are two jobs as well",
+        foot="Every command sees 8 idle cards numbered from 0 (its own numbering, not the real cards'); cards used by other jobs look idle to it too.",
+        flag_cap="the one extra option when a container is started"),
 }
+# job colours: the first four slots of a palette checked for colour-blind separation on both backgrounds;
+# every coloured mark also carries the job's letter, so nothing depends on colour alone
 CSS = """
-:root{--bg:#ffffff;--ink:#1f2328;--muted:#59636e;--line:#d1d9e0;--box:#f6f8fa;--acc:#0969da;--accbg:#ddf4ff;--run:#1a7f37;--runbg:#dafbe1;--wait:#bc4c00;--waitbg:#fff1e5}
-@media (prefers-color-scheme: dark){:root{--bg:#0d1117;--ink:#f0f6fc;--muted:#9198a1;--line:#3d444d;--box:#151b23;--acc:#4493f8;--accbg:#121d2f;--run:#3fb950;--runbg:#12261e;--wait:#db6d28;--waitbg:#2a1a0f}}
+:root{--bg:#ffffff;--ink:#1f2328;--muted:#59636e;--line:#d1d9e0;--box:#f6f8fa;--acc:#0969da;--accbg:#ddf4ff;
+--j1:#257de0;--j2:#f47230;--j3:#00b894;--j4:#f2a600;--on4:#0b0b0b}
+@media (prefers-color-scheme: dark){:root{--bg:#0d1117;--ink:#f0f6fc;--muted:#9198a1;--line:#3d444d;--box:#151b23;--acc:#4493f8;--accbg:#121d2f;
+--j1:#338ced;--j2:#e76624;--j3:#00a888;--j4:#d28e05;--on4:#ffffff}}
 text{font-family:-apple-system,"Segoe UI","Noto Sans","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:var(--ink);font-size:14px}
 .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;font-size:13px}
-.h{font-weight:650;font-size:15px}.s{fill:var(--muted);font-size:12.5px}.step{font-size:13px}
+.h{font-weight:650;font-size:15px}.s{fill:var(--muted);font-size:12.5px}.t{font-size:12.5px}
 .box{fill:var(--box);stroke:var(--line);stroke-width:1.2}.outer{fill:var(--bg);stroke:var(--line);stroke-width:1.5}
-.hd{fill:var(--accbg);stroke:var(--acc);stroke-width:1.6}.pill{fill:var(--bg);stroke:var(--line)}
-.run{fill:var(--runbg);stroke:var(--run)}.runt{fill:var(--run);font-size:12px;font-weight:600}
-.wait{fill:var(--waitbg);stroke:var(--wait)}.waitt{fill:var(--wait);font-size:12px;font-weight:600}
-.gate{fill:var(--accbg);stroke:var(--acc);stroke-width:1.6}.acc{fill:var(--acc);font-weight:650}
-.arr{stroke:var(--acc);stroke-width:1.8;fill:none}.arrw{stroke:var(--wait);stroke-width:1.8;fill:none}.arrr{stroke:var(--run);stroke-width:1.8;fill:none}
+.hd{fill:var(--accbg);stroke:var(--acc);stroke-width:1.6}.acc{fill:var(--acc);font-weight:650}
+.pill{fill:var(--bg);stroke:var(--line)}.slot{fill:var(--bg);stroke:var(--line);stroke-dasharray:3 3}
+.sq{fill:var(--bg);stroke:var(--line)}.sqt{fill:var(--muted);font-size:11px}
+.sqw{fill:none;stroke:var(--ink);stroke-width:1.4;stroke-dasharray:3 2.5}.sqwt{fill:var(--ink);font-size:11px;font-weight:700}
+.waitc{fill:var(--bg);stroke:var(--ink);stroke-width:1.2;stroke-dasharray:4 3}.waitt{font-size:12px;font-weight:650}
+.f1{fill:var(--j1)}.f2{fill:var(--j2)}.f3{fill:var(--j3)}.f4{fill:var(--j4)}
+.on{fill:#ffffff;font-size:11px;font-weight:700}.on4{fill:var(--on4);font-size:11px;font-weight:700}
+.link{stroke:var(--line);stroke-width:1.2}.arr{stroke:var(--acc);stroke-width:1.8;fill:none}
+.gate{fill:var(--accbg);stroke:var(--acc);stroke-width:1.6}
 """
 
 
@@ -57,83 +73,145 @@ def tw(text, size=12.0):
     return sum(size * (1.0 if ord(c) > 0x2E7F else 0.56) for c in text)
 
 
+def wrap(text, width, size):
+    """Split a text into lines no wider than ``width`` pixels (at spaces; between characters for CJK)."""
+    lines, cur = [], ""
+    for tok in (text.split(" ") if " " in text and tw(text, size) / len(text) < size * 0.8 else list(text)):
+        sep = " " if (" " in text and cur and tw(text, size) / len(text) < size * 0.8) else ""
+        if cur and tw(cur + sep + tok, size) > width:
+            lines.append(cur)
+            cur = tok
+        else:
+            cur += sep + tok
+    return lines + ([cur] if cur else [])
+
+
 def draw(lang):
     t = T[lang]
-    W, H = 1000, 648
+    W, H = 1040, 760
+    X0, CW, GAP = 150, 104, 6                            # the eight card columns
+    cx = [X0 + i * (CW + GAP) for i in range(8)]
     o = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" aria-label="{esc(t["server"])}: HotDesk">',
          f"<style>{CSS}</style>",
-         '<defs>'
-         '<marker id="a" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto-start-reverse"><path d="M0,0 L9,4.5 L0,9 z" fill="var(--acc)"/></marker>'
-         '<marker id="aw" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto"><path d="M0,0 L9,4.5 L0,9 z" fill="var(--wait)"/></marker>'
-         '<marker id="ar" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto"><path d="M0,0 L9,4.5 L0,9 z" fill="var(--run)"/></marker>'
-         '</defs>',
+         '<defs><marker id="a" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto"><path d="M0,0 L9,4.5 L0,9 z" fill="var(--acc)"/></marker></defs>',
          f'<rect class="outer" x="8" y="8" width="{W - 16}" height="{H - 16}" rx="14"/>',
          f'<text class="h" x="28" y="38">{esc(t["server"])}</text>',
          f'<text class="s" x="{28 + tw(t["server"], 15.6) + 18:.0f}" y="38">{esc(t["sketch"])}</text>']
 
-    def chip(x, y, text, kind):
-        w = 16 + tw(text, 12.4)
-        o.append(f'<rect class="{kind}" x="{x}" y="{y - 14}" width="{w:.0f}" height="20" rx="10"/>')
-        o.append(f'<text class="{kind}t" x="{x + 7}" y="{y}">{esc(text)}</text>')
+    def badge(x, y, letter, k):
+        """A small square in the job's colour with its letter."""
+        o.append(f'<rect class="f{k}" x="{x}" y="{y - 13}" width="18" height="18" rx="4"/>')
+        o.append(f'<text class="{"on4" if k == 4 else "on"}" x="{x + 9}" y="{y}" text-anchor="middle">{letter}</text>')
 
-    def container(x, title, agents, rows):
-        o.append(f'<rect class="box" x="{x}" y="54" width="304" height="196" rx="10"/>')
-        o.append(f'<text class="h" x="{x + 14}" y="78">{esc(title)}</text>')
-        o.append(f'<text class="s" x="{x + 14}" y="96">{esc(t["unchanged"])}</text>')
-        ax = x + 14
-        for a in agents:
-            w = 18 + tw(a, 13.5)
-            o.append(f'<rect class="pill" x="{ax}" y="108" width="{w:.0f}" height="24" rx="12"/>')
-            o.append(f'<text x="{ax + 8}" y="125" style="font-size:13px;font-weight:600">{esc(a)}</text>')
-            ax += w + 8
-        y = 160
-        for cmd, st, kind in rows:
-            o.append(f'<text class="mono" x="{x + 16}" y="{y}">{esc(cmd)}</text>')
-            chip(x + 150, y, st, kind)
-            y += 30
+    def waitchip(x, y, text):
+        w = 14 + tw(text, 12.4)
+        o.append(f'<rect class="waitc" x="{x}" y="{y - 14}" width="{w:.0f}" height="20" rx="10"/>')
+        o.append(f'<text class="waitt" x="{x + 7}" y="{y}">{esc(text)}</text>')
+        return w
 
-    container(28, t["ca"], ["Claude Code"], [("python bench.py", t["run"].format(0), "run"), ("./kernel_test", t["run"].format(1), "run"),
-                                           ("python tune.py", t["wait"], "wait")])
-    container(346, t["cb"], ["Codex", "Gemini CLI"], [("python eval.py", t["run"].format(2), "run"), ("./run_asm", t["run"].format(3), "run")])
-    # HotDesk
-    o.append('<rect class="hd" x="668" y="54" width="304" height="196" rx="10"/>')
-    o.append(f'<text class="h acc" x="682" y="78">{esc(t["hd"])}</text>')
-    o.append(f'<text class="s" x="682" y="96">{esc(t["hd_sub"])}</text>')
-    y = 126
-    for name, what in (("keeper", t["keeper"]), ("daemon", t["daemon"]), ("viewer", t["viewer"])):
-        o.append(f'<text class="mono" x="682" y="{y}" style="font-weight:700">{name}</text>')
-        lines = what.split("\n")
-        for k, ln in enumerate(lines):
-            o.append(f'<text class="s" x="742" y="{y + 16 * k}" style="fill:var(--ink)">{esc(ln)}</text>')
-        y += 16 * len(lines) + 18
-    # kernel band and gate
-    o.append('<rect class="box" x="28" y="312" width="944" height="60" rx="10"/>')
-    o.append('<rect class="gate" x="100" y="320" width="156" height="44" rx="8"/>')
-    o.append(f'<text class="h acc" x="178" y="348" text-anchor="middle">{esc(t["gate"])}</text>')
-    o.append(f'<text class="h" x="286" y="348">{esc(t["kernel"])}</text>')
-    o.append(f'<text class="s" x="{286 + tw(t["kernel"], 15.6) + 18:.0f}" y="348">{esc(t["note"])}</text>')
-    # 1: the waiting command reaches the gate
-    o.append('<path class="arrw" d="M150,226 L150,318" marker-end="url(#aw)"/>')
-    o.append(f'<text class="step" x="160" y="276">{esc(t["s1"])}</text>')
-    # 2 + 3: gate <-> HotDesk
-    o.append('<path class="arr" d="M226,320 L226,296 L820,296 L820,252" marker-end="url(#a)" marker-start="url(#a)"/>')
-    o.append(f'<text class="step" x="{360 if lang == "zh-CN" else 372}" y="288">{esc(t["s2"])}　{esc(t["s3"])}</text>')
-    # 4: gate -> card 0
-    o.append('<path class="arrr" d="M150,366 L150,438" marker-end="url(#ar)"/>')
-    o.append(f'<text class="step" x="160" y="408">{esc(t["s4"])}</text>')
-    # cards
-    jobs = ["bench.py", "kernel_test", "eval.py", "run_asm"]
-    for i in range(4):
-        x = 28 + i * 240
-        o.append(f'<rect class="box" x="{x}" y="440" width="224" height="{100 if i == 0 else 70}" rx="10"/>')
-        o.append(f'<text class="h" x="{x + 14}" y="464">{esc(t["card"].format(i))}</text>')
-        chip(x + 14, 490, t["busy"].format(jobs[i]), "run")
-        if i == 0:
-            chip(x + 14, 520, t["queued"], "wait")
-    # the one changed option
-    o.append(f'<text class="s" x="28" y="574">{esc(t["flag_cap"])}</text>')
-    o.append('<rect class="gate" x="28" y="584" width="944" height="36" rx="8"/>')
-    o.append('<text class="mono" x="44" y="607">docker run  …  <tspan style="font-weight:700;fill:var(--acc)">--security-opt seccomp=/run/hotdesk/seccomp.json</tspan>  …</text>')
+    # ---- the real cards: who is on which --------------------------------------------------------
+    on_card = [("A", 1, "bench.py"), ("A", 1, "bench.py"), ("B", 2, "tp4.py"), ("B", 2, "tp4.py"), ("B", 2, "tp4.py"), ("B", 2, "tp4.py"),
+               ("C", 3, "ktest"), ("C", 4, "tune.py")]
+    o.append(f'<text class="h" x="28" y="84">{esc(t["real"])}</text>')
+    o.append(f'<text class="s" x="28" y="103">{esc(t["real_sub"])}</text>')
+    for i, (letter, k, cmd) in enumerate(on_card):
+        o.append(f'<rect class="box" x="{cx[i]}" y="56" width="{CW}" height="70" rx="9"/>')
+        o.append(f'<text x="{cx[i] + 10}" y="78" style="font-weight:650;font-size:13.5px">{esc(t["card"].format(i))}</text>')
+        badge(cx[i] + 10, 108, letter, k)
+        o.append(f'<text class="mono" x="{cx[i] + 33}" y="108" style="font-size:12px">{esc(cmd)}</text>')
+        o.append(f'<line class="link" x1="{cx[i] + CW / 2}" y1="126" x2="{cx[i] + CW / 2}" y2="166"/>')
+    # ---- HotDesk: the gate and the queue of every card ---------------------------------------------
+    rules = [ln for k in ("rule1", "rule2", "rule3") if t.get(k) for ln in wrap(t[k], W - 84, 12.5)]
+    band_h = 86 + 18 * len(rules)
+    o.append(f'<rect class="hd" x="28" y="150" width="{W - 44}" height="{band_h}" rx="10"/>')
+    o.append(f'<text class="h acc" x="42" y="184">{esc(t["hd"])}</text>')
+    o.append(f'<text class="s" x="42" y="203">{esc(t["hd_sub"])}</text>')
+    for i in range(8):
+        o.append(f'<rect class="slot" x="{cx[i]}" y="166" width="{CW}" height="46" rx="8"/>')
+        if i < 4:                                        # the 4-card job of agent D waits for these
+            waitchip(cx[i] + (CW - 14 - tw(t["waits"].format("D"), 12.4)) / 2, 194, t["waits"].format("D"))
+        else:
+            o.append(f'<text class="s" x="{cx[i] + CW / 2}" y="194" text-anchor="middle">{esc(t["nowait"])}</text>')
+    for k, ln in enumerate(rules):
+        o.append(f'<text class="t" x="42" y="{236 + 18 * k}">{esc(ln)}</text>')
+    y0 = 150 + band_h + 34                               # top of the containers
+
+    # ---- the containers ---------------------------------------------------------------------------
+    def strip(x, y, used, k, letter, waiting=False):
+        """The eight cards as a command sees them; the ones it uses in its colour."""
+        for i in range(8):
+            sx = x + i * 23
+            if i in used and waiting:
+                o.append(f'<rect class="sqw" x="{sx}" y="{y}" width="20" height="20" rx="4"/>')
+                o.append(f'<text class="sqwt" x="{sx + 10}" y="{y + 14}" text-anchor="middle">{i}</text>')
+            elif i in used:
+                o.append(f'<rect class="f{k}" x="{sx}" y="{y}" width="20" height="20" rx="4"/>')
+                o.append(f'<text class="{"on4" if k == 4 else "on"}" x="{sx + 10}" y="{y + 14}" text-anchor="middle">{i}</text>')
+            else:
+                o.append(f'<rect class="sq" x="{sx}" y="{y}" width="20" height="20" rx="4"/>')
+                o.append(f'<text class="sqt" x="{sx + 10}" y="{y + 14}" text-anchor="middle">{i}</text>')
+
+    def command(x, y, letter, k, cmd, used, real, waiting=False):
+        """One command of an agent: what it runs, the cards it sees, where it landed. Returns the height used."""
+        if waiting:
+            o.append(f'<rect class="sqw" x="{x}" y="{y - 13}" width="18" height="18" rx="4"/>')
+            o.append(f'<text class="sqwt" x="{x + 9}" y="{y}" text-anchor="middle">{letter}</text>')
+        else:
+            badge(x, y, letter, k)
+        o.append(f'<text class="mono" x="{x + 25}" y="{y}">{esc(cmd)}</text>')
+        o.append(f'<text class="s" x="{x}" y="{y + 22}">{esc(t["sees"])}</text>')
+        strip(x, y + 30, used, k, letter, waiting)
+        if waiting:
+            o.append(f'<text class="t" x="{x}" y="{y + 70}">{esc(t["want"])}</text>')
+            waitchip(x, y + 94, t["queued"])
+            return 106
+        mine = "、".join(map(str, used)) if lang == "zh-CN" else ", ".join(map(str, used))
+        if len(used) > 2:
+            mine = f"{used[0]}–{used[-1]}" if lang == "zh-CN" else f"{used[0]}-{used[-1]}"
+        o.append(f'<text class="t" x="{x}" y="{y + 70}">{esc(t["uses"].format(mine, real))}　<tspan class="s">{esc(t["running"])}</tspan></text>')
+        return 82
+
+    def agent(x, y, name):
+        w = 18 + tw(name, 13.5)
+        o.append(f'<rect class="pill" x="{x}" y="{y}" width="{w:.0f}" height="24" rx="12"/>')
+        o.append(f'<text x="{x + 9}" y="{y + 17}" style="font-size:13px;font-weight:600">{esc(name)}</text>')
+
+    def container(x, w, n, h):
+        o.append(f'<rect class="box" x="{x}" y="{y0}" width="{w}" height="{h}" rx="10"/>')
+        o.append(f'<text class="h" x="{x + 14}" y="{y0 + 25}">{esc(t["c"].format(n))}</text>')
+        if n == 1:                                       # (said once: the narrow boxes have no room for it)
+            o.append(f'<text class="s" x="{x + 14 + tw(t["c"].format(n), 15.6) + 12:.0f}" y="{y0 + 25}">{esc(t["unchanged"])}</text>')
+        o.append(f'<path class="arr" d="M{x + w / 2},{y0 - 2} L{x + w / 2},{y0 - 28}" marker-end="url(#a)"/>')
+
+    two, same = wrap(t["two"], 234, 12.5), wrap(t["same"], 418, 12.5)
+    CH = 284 + 17 * max(len(two), len(same))
+    container(28, 446, 1, CH)
+    agent(42, y0 + 40, "Agent A · Claude Code")
+    command(42, y0 + 92, "A", 1, "python bench.py", [0, 1], "0、1" if lang == "zh-CN" else "0, 1")
+    agent(262, y0 + 40, "Agent B · Codex")
+    command(262, y0 + 92, "B", 2, "python tp4.py", [0, 1, 2, 3], "2–5" if lang == "zh-CN" else "2-5")
+    for k, ln in enumerate(same):
+        o.append(f'<text class="s" x="42" y="{y0 + 288 + 17 * k}">{esc(ln)}</text>')
+    container(486, 262, 2, CH)
+    agent(500, y0 + 40, "Agent C · Gemini CLI")
+    command(500, y0 + 92, "C", 3, "./ktest", [0], "6")
+    command(500, y0 + 190, "C", 4, "python tune.py", [0], "7")
+    for k, ln in enumerate(two):
+        o.append(f'<text class="s" x="500" y="{y0 + 288 + 17 * k}">{esc(ln)}</text>')
+    container(760, 264, 3, CH)
+    agent(774, y0 + 40, "Agent D · Claude Code")
+    command(774, y0 + 92, "D", 0, "python eval.py", [0, 1, 2, 3], "", waiting=True)
+    yf = y0 + CH + 24
+    for k, ln in enumerate(wrap(t["foot"], W - 48, 12.5)):
+        o.append(f'<text class="t" x="28" y="{yf + 18 * k}">{esc(ln)}</text>')
+    yf += 18 * len(wrap(t["foot"], W - 48, 12.5)) + 14
+    # ---- the one changed option -------------------------------------------------------------------
+    o.append(f'<text class="s" x="28" y="{yf}">{esc(t["flag_cap"])}</text>')
+    o.append(f'<rect class="gate" x="28" y="{yf + 10}" width="{W - 44}" height="36" rx="8"/>')
+    o.append(f'<text class="mono" x="44" y="{yf + 33}">docker run  …  <tspan style="font-weight:700;fill:var(--acc)">--security-opt seccomp=/run/hotdesk/seccomp.json</tspan>  …</text>')
+    total = yf + 64
+    o[0] = o[0].replace(f'viewBox="0 0 {W} {H}" width="{W}" height="{H}"', f'viewBox="0 0 {W} {total}" width="{W}" height="{total}"')
+    o[3] = f'<rect class="outer" x="8" y="8" width="{W - 16}" height="{total - 16}" rx="14"/>'
     o.append("</svg>")
     return "\n".join(o) + "\n"
 

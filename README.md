@@ -16,6 +16,10 @@ the programs they run stay as they are - containers are started with one extra o
 - **How cards are shared**: one command is one job; a card belongs to one job at a time; a job
   takes as many cards as its code uses, whichever are free. Python, HIP C++, assembly kernels
   and prebuilt binaries are all covered; status queries (`rocm-smi` ...) never queue.
+- **What a container sees**: every command sees all cards of the machine, all of them looking
+  idle, numbered from 0 (its own numbering). So different containers, and different agents in
+  one container, all just say "card 0" without agreeing on anything; which real card a job
+  lands on, and whether it has to wait, is decided by HotDesk.
 
 ![How HotDesk runs on a server](docs/img/how-it-runs.svg)
 
