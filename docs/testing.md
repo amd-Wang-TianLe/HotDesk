@@ -61,6 +61,9 @@ The 3-hour version of the long mixed run (MI308X, current version): 12,414 comma
 that was not killed correct, 542,000 referee samples without two jobs computing on one card;
 meanwhile the daemon was restarted 23 times, the keeper killed 13 times, the viewer killed 8
 times and ended normally 7 times, and none of the three processes reported a problem of its own.
+The same run on MI300X (current version): 12,384 commands, all correct, 541,000 referee samples;
+the daemon restarted 23 times, the keeper killed 14 times, the viewer killed 8 times and ended
+normally 7 times, nothing reported.
 
 Some numbers:
 
@@ -74,7 +77,7 @@ Some numbers:
 | a job crashes: how soon the job waiting for its card gets on | 0.03 s (the crashed process exits at once) | 0.04 s (the dump took 1 s; on the second MI300X machine about 170 s, and the waiting job still got on after 0.03-0.06 s) |
 
 Others (measured on MI308X): HotDesk's own cost under a heavy mixed load is about 15 % of one CPU
-core and 45 MB of memory for its three processes together; GPU runtime start-up +0.07 s per
+core and 45 MB of memory for its three processes together (7 % and 33 MB on the MI300X machine); GPU runtime start-up +0.07 s per
 process; laying the view into a container takes 0.04 s; after the viewer is killed the dead views
 are out within 0.1 s; while a view is renewed, a program about to read the card list waits at
 the gate for 1.1 s at most.

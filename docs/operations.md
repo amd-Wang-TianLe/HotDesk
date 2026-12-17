@@ -88,11 +88,10 @@ otherwise) from HotDesk's own event log. It only reads, and it also works on a s
 
 ```
 $ bin/hotdesk load                                # way one: docker exec hotdesk python3 -m hotdesk load
-last 10 min   cards with a job on them: 60 % of the time   (per card: 60 62 70 60 59 52 62 53)
-              agents: 3; waiting for a card took 76 % of their time (the one that waited most: 80 %)
-              jobs: 561; 56 % of them waited for a card (half under 1.8 s, 9 in 10 under 27.9 s, longest 77 s)
-              time waiting / (waiting + running): 64 %   waiting right now: 0
-              cards kept by multi-card jobs that still waited for their other cards: 2 % of the time
+last 10 min   cards with a job on them: 89 % of the time   (per card: 100 90 91 95 90 85 76 84)
+              agents: 12; waiting for a card took 16 % of their time (the one that waited most: 50 %)
+              jobs: 33; 39 % of them waited for a card (half under 0.0 s, 9 in 10 under 103.3 s, longest 299 s)
+              time waiting / (waiting + running): 21 %   waiting right now: 1
 ```
 
 | number | meaning |
@@ -105,7 +104,7 @@ last 10 min   cards with a job on them: 60 % of the time   (per card: 60 62 70 6
 | waiting right now | jobs at the gate at this moment |
 | cards kept by multi-card jobs ... | card-time during which a job sat on a card while it still waited for its other cards: taken, but nothing runs. Shown only when it is 1 % or more; it grows when multi-card and single-card jobs share a machine |
 
-The example is from a test that overloads the machine on purpose (three containers, each issuing many commands at once). `--json` prints the same
+The example is from an 8-card machine on which 12 agents were optimizing kernels, each in its own container (a test of theirs holds one card for one to two minutes): too many for that machine - one agent in six is waiting at any time. `--json` prints the same
 numbers for a monitoring system.
 
 ## Upgrading

@@ -68,11 +68,10 @@ waiting:
 
 ```
 $ bin/hotdesk load                                # 方式一：docker exec hotdesk python3 -m hotdesk load
-last 10 min   cards with a job on them: 60 % of the time   (per card: 60 62 70 60 59 52 62 53)
-              agents: 3; waiting for a card took 76 % of their time (the one that waited most: 80 %)
-              jobs: 561; 56 % of them waited for a card (half under 1.8 s, 9 in 10 under 27.9 s, longest 77 s)
-              time waiting / (waiting + running): 64 %   waiting right now: 0
-              cards kept by multi-card jobs that still waited for their other cards: 2 % of the time
+last 10 min   cards with a job on them: 89 % of the time   (per card: 100 90 91 95 90 85 76 84)
+              agents: 12; waiting for a card took 16 % of their time (the one that waited most: 50 %)
+              jobs: 33; 39 % of them waited for a card (half under 0.0 s, 9 in 10 under 103.3 s, longest 299 s)
+              time waiting / (waiting + running): 21 %   waiting right now: 1
 ```
 
 | 数字 | 意思 |
@@ -85,7 +84,7 @@ last 10 min   cards with a job on them: 60 % of the time   (per card: 60 62 70 6
 | waiting right now | 此刻在门口等的任务数 |
 | cards kept by multi-card jobs ... | 多卡任务已经拿到、但还在等其余卡的那些卡时间：卡被占着，却什么都没跑。到 1 % 才显示；多卡任务和单卡任务混在一台机器上时这个数会变大 |
 
-上面的例子来自一个故意把机器压满的测试（三个容器，每个同时发很多条命令）。加 `--json` 得到同样的数字，方便接监控。
+上面的例子来自一台 8 卡机器，上面有 12 个 agent 各在自己的容器里做 kernel 优化（它们的一次测试占一张卡 1–2 分钟）：对这台机器来说已经太多了，任何时候都有六分之一的 agent 在等卡。加 `--json` 得到同样的数字，方便接监控。
 
 ## 升级
 
