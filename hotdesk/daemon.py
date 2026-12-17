@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from . import pause, seccomp
 from .devices import amd_kfd as kfd
 from . import viewfs
-from .jobs import Recognizer, dumping_core, name_of
+from .jobs import Recognizer, descendants, dumping_core, name_of
 from .keeper import Front
 from .policy import ACTIVE, LENT, Policy
 from .selfcheck import Watch
@@ -169,6 +169,8 @@ class Daemon:
             info = self.jobinfo.get(kw.get("job"))
             if info and kw["job"] in self.job_max:
                 self.demand[(info["container"], info["sig"])] = kw["cards_used"] = self.job_max.pop(kw["job"])
+        if ev == "job_new":                             # whose job it is: `hotdesk load` sums waiting per agent
+            kw["agent"] = (self.jobinfo.get(kw.get("job")) or {}).get("agent")
         kw = {k: (self._name(v) if k in ("job",) else v) for k, v in kw.items()}
         for k in ("behind", "shared_with"):
             if isinstance(kw.get(k), list):
@@ -597,22 +599,16 @@ class Daemon:
         if me is None or not root:
             return -1
         what = (me.exe, tuple(me.argv[:2]))
-        seen, stack, n = set(), [root], 0
         try:
-            while stack:
-                p = stack.pop()
-                if p in seen or len(seen) > 3000:
-                    continue
-                seen.add(p)
-                for t in os.listdir(f"/proc/{p}/task"):
-                    with open(f"/proc/{p}/task/{t}/children") as f:
-                        stack.extend(int(x) for x in f.read().split())
-                if p != pid and not (waiting_only and p in self.members):
-                    q = self.recog.r.read(p)
-                    if q is not None and (q.exe, tuple(q.argv[:2])) == what:
-                        n += 1
+            tree = descendants(root)
         except (OSError, ValueError):
-            return -1                                    # the root is gone or the kernel cannot tell: stay careful
+            return -1                                    # the root is gone: stay careful
+        n = 0
+        for p in tree:
+            if p != pid and not (waiting_only and p in self.members):
+                q = self.recog.r.read(p)
+                if q is not None and (q.exe, tuple(q.argv[:2])) == what:
+                    n += 1
         return n
 
     def hand_out(self, now: float) -> None:
@@ -768,20 +764,20 @@ class Daemon:
     def job_cpu(self, key: tuple, pids) -> float:
         """CPU seconds used so far by the job: its whole process tree (finished children included)."""
         root = self.jobroot.get(key)
-        todo, seen, ticks = ([root] if root else []) + list(pids), set(), 0
-        while todo:
-            p = todo.pop()
-            if p in seen or len(seen) > 3000:
+        seen, ticks = set(), 0
+        for top in ([root] if root else []) + list(pids):
+            if top in seen:
                 continue
-            seen.add(p)
+            try:
+                seen.update(descendants(top))
+            except (OSError, ValueError):
+                pass
+        for p in seen:
             try:
                 with open(f"/proc/{p}/stat", "rb") as f:
                     raw = f.read()
                 rest = raw[raw.rindex(b")") + 2:].split()
                 ticks += sum(int(x) for x in rest[11:15])       # own and waited-for children's user + system time
-                for t in os.listdir(f"/proc/{p}/task"):
-                    with open(f"/proc/{p}/task/{t}/children") as f:
-                        todo.extend(int(x) for x in f.read().split())
             except (OSError, ValueError, IndexError):
                 continue
         return ticks / os.sysconf("SC_CLK_TCK")
@@ -999,6 +995,7 @@ class Daemon:
     # ---- main loop -------------------------------------------------------------------------
     def run(self) -> None:
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))      # so that the clean-up below runs
+        signal.signal(signal.SIGINT, lambda *_: sys.exit(0))       # (Ctrl-C on `hotdesk up` reaches every process)
         try:
             self.loop()
         finally:                                        # never leave a job held behind us

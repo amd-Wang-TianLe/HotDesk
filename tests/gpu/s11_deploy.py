@@ -223,18 +223,23 @@ log = open(os.path.join(b.dir, "host-up.out"), "w")
 up_proc = subprocess.Popen(["sudo", "-n", os.path.join(HD, "bin", "hotdesk"), "up", "--", "--no-spread"], stdout=log,
                            stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
 ready = b.wait_for(lambda: fresh(t0), 30)
-said = "start containers with" in open(os.path.join(b.dir, "host-up.out")).read()
+said = b.wait_for(lambda: "start containers with" in open(os.path.join(b.dir, "host-up.out")).read(), 5, 0.1)   # (printed a moment after it is ready)
 g1, g2 = b.container("g1"), b.container("g2")
-G = [b.add("G0", "py", g1, seconds=4.0), b.add("G1", "hip", g2, seconds=3.0, at=0.5)]
-h = b.start(G)
-b.at(4.0)
+G = [b.add("G0", "py", g1, seconds=4.0), b.add("G1", "hip", g2, seconds=7.0, at=0.5)]   # (the Python job needs seconds to
+h = b.start(G)                                                   # start; the other one is still on the card then)
+b.at(2.5)
 st = sh([os.path.join(HD, "bin", "hotdesk"), "status"])          # no sudo: anybody may look
+t_end = time.time() + 4.5
+while "waiting:" not in st.stdout and time.time() < t_end:       # (until the Python job has reached the gate)
+    time.sleep(0.3)
+    st = sh([os.path.join(HD, "bin", "hotdesk"), "status"])
 b.wait(h, 120)
 b.check_results(G)
 serial(b, G, "G. 按 README 的“方式二”在宿主机上起（sudo bin/hotdesk up）：两个容器的任务抢一张卡，一个接一个算")
 b.check("G. 它就绪后打印了起容器要用的参数；不用 sudo 就能 `bin/hotdesk status`，看得到谁在卡上、谁在等",
         ready and said and st.returncode == 0 and "in use" in st.stdout and "waiting:" in st.stdout,
-        " / ".join(x.strip()[:64] for x in st.stdout.splitlines()[:3]))
+        f"就绪 {ready}，打印了参数 {said}，status 返回 {st.returncode}；" + " / ".join(x.strip()[:64] for x in st.stdout.splitlines()[:3])
+        + (" / … / " + " / ".join(x.strip()[:64] for x in st.stdout.splitlines()[-2:]) if "waiting:" in st.stdout else " /（没有 waiting 一栏）"))
 b.cleanup()
 sh(["sudo", "-n", "kill", "-INT", "--", f"-{up_proc.pid}"])   # what Ctrl-C does: the whole foreground group gets SIGINT
 ended = gone()

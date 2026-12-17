@@ -24,7 +24,9 @@ from __future__ import annotations
 import json
 import os
 import select
+import signal
 import socket
+import sys
 import time
 
 from . import listener, seccomp
@@ -156,6 +158,8 @@ class Keeper:
                 del self.calls[(serial, nid)]
 
     def run(self) -> None:
+        signal.signal(signal.SIGINT, lambda *_: sys.exit(0))       # Ctrl-C on `hotdesk up` reaches every process: end quietly
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
         watch = Watch("keeper")
         while True:
             watch.alive()                                # (a loop that stands still prints where, see selfcheck.py)

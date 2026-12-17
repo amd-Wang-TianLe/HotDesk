@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Job recognition on made-up process trees (no /proc, no GPU):  python3 tests/unit/test_jobs.py"""
 import os
+import subprocess
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-from hotdesk.jobs import Proc, Recognizer, dumping_core  # noqa: E402
+from hotdesk.jobs import Proc, Recognizer, descendants, dumping_core  # noqa: E402
 
 C = "c" * 64          # the container
 D = "d" * 64          # another container
@@ -162,6 +164,30 @@ with tempfile.TemporaryDirectory() as d:
     ok &= check("writing its core dump: told from the process's status", dumping_core(2, d) and not dumping_core(1, d))
     ok &= check("no such line, or no such process: not dumping", not dumping_core(3, d) and not dumping_core(4, d))
 ok &= check("this very process is not dumping", not dumping_core(os.getpid()))
+
+# a process and everything below it - both ways of finding out must agree (not every kernel offers the first)
+kid = subprocess.Popen(["sh", "-c", "sleep 30 & sleep 30 & wait"])
+time.sleep(0.3)
+try:
+    me = os.getpid()
+    by_cgroup = set(descendants(me, how="cgroup"))
+    below_kid = set(descendants(kid.pid, how="cgroup"))
+    ok &= check("everything below a process, found through its cgroup", {me, kid.pid} <= by_cgroup and len(below_kid) == 3)
+    if os.path.exists(f"/proc/{me}/task/{me}/children"):
+        by_file = set(descendants(me, how="children"))
+        ok &= check("... the same as what the kernel's own list of children gives", by_file == by_cgroup)
+    else:
+        ok &= check("(this kernel has no list of children: the cgroup way is the one in use)", set(descendants(me)) == by_cgroup)
+    try:
+        descendants(999999991)
+        gone = False
+    except OSError:
+        gone = True
+    ok &= check("a process that is gone is reported as gone, not as a process without children", gone)
+finally:
+    subprocess.run(["pkill", "-P", str(kid.pid)])
+    kid.kill()
+    kid.wait()
 
 print("ALL OK" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)

@@ -1,4 +1,4 @@
-"""Command line:  python3 -m hotdesk <up | keeper | viewer | daemon | profile | status> ...
+"""Command line:  python3 -m hotdesk <up | keeper | viewer | daemon | profile | status | load> ...
 
   up        all of the below in one command (for running HotDesk as one service or one container)
   keeper    hold the containers' notification descriptors (root, on the host)
@@ -6,6 +6,7 @@
   daemon    decide who gets which card (root, on the host; may be restarted at any time)
   profile   print the seccomp profile containers are started with
   status    who is on which card, who is waiting
+  load      how full the machine was over the last minutes (cards held, time spent waiting)
 """
 from __future__ import annotations
 
@@ -79,7 +80,7 @@ def cmd_up(a) -> None:
     while not stop:
         time.sleep(0.5)
         for name, p in list(procs.items()):
-            if p.poll() is None:
+            if p.poll() is None or stop:                 # (told to stop: what has ended is not started again)
                 continue
             if name == "daemon":
                 print(f"hotdesk: the daemon exited ({p.returncode}); starting it again - waiting calls are kept", flush=True)
@@ -151,6 +152,20 @@ def cmd_status(a) -> None:
                   f"[{j.get('container', '')}] {j.get('label', '')[:90]}")
 
 
+def cmd_load(a) -> None:
+    from .load import read_events, summarize, text
+    now, window = time.time(), a.minutes * 60.0
+    try:
+        st = json.load(open(os.path.join(a.state_dir, "status.json")))
+    except (OSError, ValueError):
+        st = None
+    if st is not None and now - st.get("t", 0) > 5:
+        st = None                                        # the daemon is not running: only what the log says
+    # (one hour further back than the window: a card lent before the window began is still lent)
+    s = summarize(read_events(a.events or os.path.join(a.state_dir, "events.jsonl"), now - window - 3600), st, now, window)
+    print(json.dumps(s, indent=1) if a.json else text(s))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(prog="hotdesk")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -192,6 +207,12 @@ def main() -> None:
     s.add_argument("--state-dir", default="/run/hotdesk")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_status)
+    lo = sub.add_parser("load", help="how full the machine was over the last minutes")
+    lo.add_argument("--state-dir", default="/run/hotdesk")
+    lo.add_argument("--events", default="", help="the daemon's event log (default: <state dir>/events.jsonl)")
+    lo.add_argument("--minutes", type=float, default=10.0)
+    lo.add_argument("--json", action="store_true")
+    lo.set_defaults(fn=cmd_load)
     a = ap.parse_args()
     a.fn(a)
 

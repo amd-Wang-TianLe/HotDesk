@@ -28,7 +28,7 @@ Three steps: start HotDesk → start your containers with one extra option → l
 | | |
 |---|---|
 | AMD GPUs with the amdgpu + KFD driver | MI300X / MI308X / MI355X all use it |
-| Linux + Docker (runc >= 1.1) + cgroup v2 | tested on two 8-card machines: MI308X (Linux 5.15, Docker 29.1, runc 1.3) and MI300X (Linux 5.15, Docker 27.5, runc 1.2) |
+| Linux + Docker (runc >= 1.1) + cgroup v2 | tested on 8-card machines: MI308X (Linux 5.15, Docker 29.1, runc 1.3) and MI300X (Linux 6.9, Docker 28.3, runc 1.2; an earlier version also on Linux 5.15, Docker 27.5) |
 | root on the server (`sudo`) | way one only needs permission to start a privileged container; way two needs `sudo` |
 | python3 >= 3.9 | only for way two; no third-party packages |
 
@@ -131,6 +131,10 @@ card  state         for  job
 Both programs were written for "card 0" and landed on two different cards. Once all cards are
 taken, further jobs show up under `waiting:` at the end and continue by themselves when it is
 their turn.
+
+`hotdesk load` sums up the last minutes instead of this instant: how much of the time the cards
+were taken, and what share of their time the agents spent waiting for a card - the numbers that
+tell whether the server can take one more agent ([docs/operations.md](docs/operations.md)).
 
 ### Stopping
 

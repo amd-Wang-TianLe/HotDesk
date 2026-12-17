@@ -15,7 +15,7 @@ the GPU parts of `/sys` in each managed container. Nothing runs inside the conta
 
 ```
 hotdesk/
-  __main__.py     command line: up | keeper | viewer | daemon | profile | status
+  __main__.py     command line: up | keeper | viewer | daemon | profile | status | load
   keeper.py       holds the seccomp notify fds, forwards parked calls to the daemon (no policy in it)
   daemon.py       everything that decides: the gate, card order per job, queries, lending, hand-over
   policy.py       who gets which card when          - pure bookkeeping, no I/O, time is passed in
@@ -25,11 +25,12 @@ hotdesk/
   viewer.py       the per-container views: who reads, what they may see
   viewfs.py       the FUSE file system itself (raw kernel protocol, no libfuse)
   selfcheck.py    each process prints an exception its loop survived, and where it stands when the loop stops
+  load.py         how full the machine was over the last minutes, from the event log (read-only, pure)
   seccomp.py  listener.py  profile.py    talking to the kernel and to runc
   devices/amd_kfd.py                     the only device-specific file (ioctl numbers, sysfs paths, status files)
 bin/hotdesk       runs the command line from a checkout
 deploy/           hotdesk-container.sh (run as one container), hotdesk.service (systemd example)
-tests/unit/       no GPU needed: test_jobs, test_policy, test_looks, test_viewfs, test_selfcheck; test_pause needs
+tests/unit/       no GPU needed: test_jobs, test_policy, test_looks, test_viewfs, test_selfcheck, test_load; test_pause needs
                   root + cgroup v2; test_view_detach needs root + the AMD driver's files (a real view, a real viewer)
 tests/gpu/        scenarios on real cards (s00 ... s11), lib.py = the bench, run_all.sh
 tests/progs/      five test programs doing the same work (Python, Python-then-compile, HIP, assembly, prebuilt binary)
@@ -43,7 +44,7 @@ docs/             user documentation (English), docs/zh-CN/ (Chinese), docs/img/
 ## Running the tests
 
 ```bash
-for t in jobs policy looks viewfs selfcheck; do python3 tests/unit/test_$t.py | tail -1; done
+for t in jobs policy looks viewfs selfcheck load; do python3 tests/unit/test_$t.py | tail -1; done
 sudo python3 tests/unit/test_pause.py          # root + cgroup v2
 sudo python3 tests/unit/test_view_detach.py    # root + a machine with AMD GPUs
 
@@ -130,6 +131,7 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
 | a program started just after the viewer was killed found no cards | the dead viewer's mounts answer every read with an error until a new viewer replaces them | `tests/unit/test_view_detach.py`, `s11_deploy` part D, `s09_soak` (kills the viewer at random) |
 | a program that initialised its GPU runtime while the views were being laid again failed the same way | the view went in under its feet: half of the card list read before, half after | `tests/probes/view_kill_hang.py`, `view_relay_race.py` (`SIG=TERM`: no job may fail), `s09_soak` |
 | once, on the MI300X machine, the viewer answered nobody for a minute after laying the views again; the job reading the card list hung with it | not found (not reproduced in 30 more rounds). Since then: no blocking read of a view descriptor, one request cannot starve the others, all waits bounded, and the processes report themselves (11) | every scenario's "nothing reported" check |
+| on a third machine every job waited an extra second for a free card, and two 4-card jobs took overlapping cards | that kernel is built without `CONFIG_PROC_CHILDREN`: the file that lists a process's children does not exist, so "how many processes does this command have" came out as "unknown" | `tests/unit/test_jobs.py` (`descendants`: both ways must agree), `s04_cards` on such a machine |
 | the viewer's memory grew by about 8 MB an hour | names from the driver's process list were never dropped: the kernel keeps them cached and does not ask us to forget them | `tests/unit/test_viewfs.py` (`purge_gone`), `s09_soak` footprint; `HOTDESK_TRACEMALLOC=1` + the viewer's `sizes` command show where memory goes |
 
 ## Pitfalls when testing
@@ -150,6 +152,9 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
 - A job that starts its runtime in a burst of others needs up to half a second to read the card
   list (thousands of small files through the view, one viewer for all). Tests that kill the viewer
   must expect the jobs caught in that moment to fail; `SIG=TERM` must lose none.
+- Do not assume a `/proc` file exists because Ubuntu has it. `/proc/<pid>/task/<tid>/children`
+  needs `CONFIG_PROC_CHILDREN`; `jobs.descendants` falls back to the container's cgroup. On a new
+  machine run the unit tests first, then `s04_cards` (it is the one that notices).
 - Check `cat /proc/sys/kernel/core_pattern` on a new machine. With a pipe handler (apport,
   systemd-coredump) a crashed test job needs minutes to exit and holds its card meanwhile.
 - While the keeper is down (under a second when it is killed), `docker exec` into a managed

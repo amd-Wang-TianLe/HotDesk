@@ -80,6 +80,34 @@ waiting:
 The brackets hold the first 12 characters of the container id, followed by the command.
 `--json` prints everything.
 
+## How full is the machine: `hotdesk load`
+
+`status` shows this instant; `load` sums up the last minutes (10 unless `--minutes` says
+otherwise) from HotDesk's own event log. It only reads, and it also works on a saved log
+(`--events PATH`).
+
+```
+$ bin/hotdesk load                                # way one: docker exec hotdesk python3 -m hotdesk load
+last 10 min   cards with a job on them: 60 % of the time   (per card: 60 62 70 60 59 52 62 53)
+              agents: 3; waiting for a card took 76 % of their time (the one that waited most: 80 %)
+              jobs: 561; 56 % of them waited for a card (half under 1.8 s, 9 in 10 under 27.9 s, longest 77 s)
+              time waiting / (waiting + running): 64 %   waiting right now: 0
+              cards kept by multi-card jobs that still waited for their other cards: 2 % of the time
+```
+
+| number | meaning |
+|---|---|
+| cards with a job on them | of all card-time in the window, the part during which a job had the card (whether it computed all that time or not). This is how much room is left |
+| per card | the same, card by card. Jobs get free cards first, so the cards fill evenly; one card far above the others means jobs that hold it for long |
+| agents ... waiting took | the agents that used the cards in the window, and the share of the window they spent waiting for a card (mean, and the one that waited most). An agent that waits for its test does nothing else, so this is how much slower its work goes because the machine is shared. **This is the number to watch** |
+| jobs ... waited | jobs that came to the gate in the window, and how many of them waited more than a second |
+| time waiting / (waiting + running) | of the time jobs spent either waiting for a card or running on their cards, the part spent waiting. 0 % = nobody waits; 50 % = a job waits as long as it then runs. This is what sharing costs the jobs right now. A job that needs several cards at once counts as waiting until it has all of them |
+| waiting right now | jobs at the gate at this moment |
+| cards kept by multi-card jobs ... | card-time during which a job sat on a card while it still waited for its other cards: taken, but nothing runs. Shown only when it is 1 % or more; it grows when multi-card and single-card jobs share a machine |
+
+The example is from a test that overloads the machine on purpose (three containers, each issuing many commands at once). `--json` prints the same
+numbers for a monitoring system.
+
 ## Upgrading
 
 Restart one process at a time, never all of it. The `daemon` may be restarted at any moment

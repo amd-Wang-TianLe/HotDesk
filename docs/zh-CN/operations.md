@@ -61,6 +61,32 @@ waiting:
 
 方括号里是容器 ID 的前 12 位，后面是这条命令。加 `--json` 得到完整内容。
 
+## 机器有多满：`hotdesk load`
+
+`status` 看的是这一刻；`load` 把最近几分钟（默认 10 分钟，用 `--minutes` 改）汇总出来，数据来自 HotDesk 自己的事件记录。
+它只读不改，也可以读一份存下来的记录（`--events 路径`）。
+
+```
+$ bin/hotdesk load                                # 方式一：docker exec hotdesk python3 -m hotdesk load
+last 10 min   cards with a job on them: 60 % of the time   (per card: 60 62 70 60 59 52 62 53)
+              agents: 3; waiting for a card took 76 % of their time (the one that waited most: 80 %)
+              jobs: 561; 56 % of them waited for a card (half under 1.8 s, 9 in 10 under 27.9 s, longest 77 s)
+              time waiting / (waiting + running): 64 %   waiting right now: 0
+              cards kept by multi-card jobs that still waited for their other cards: 2 % of the time
+```
+
+| 数字 | 意思 |
+|---|---|
+| cards with a job on them | 这段时间里所有卡的时间加起来，有任务占着的那部分（不管它是不是一直在算）。看的是还剩多少余量 |
+| per card | 同一个数，按卡分开。任务总是先拿空卡，所以各张卡会比较平均；某一张明显偏高，说明有任务长时间占着它 |
+| agents ... waiting took | 这段时间用过卡的 agent 有几个，它们有百分之几的时间在等卡（平均值，以及等得最多的那个）。agent 等测试结果的时候什么都做不了，所以这个数就是“因为共用，它的活慢了多少”。**平时就看这个数** |
+| jobs ... waited | 这段时间到门口的任务数，以及其中等了 1 秒以上的比例 |
+| time waiting / (waiting + running) | 任务“等卡 + 在卡上跑”的时间里，等卡占多少。0 % 是没人等；50 % 是等的时间和跑的时间一样长。看的是共用此刻让任务付出多少。一次要几张卡的任务，卡没凑齐之前都算在等 |
+| waiting right now | 此刻在门口等的任务数 |
+| cards kept by multi-card jobs ... | 多卡任务已经拿到、但还在等其余卡的那些卡时间：卡被占着，却什么都没跑。到 1 % 才显示；多卡任务和单卡任务混在一台机器上时这个数会变大 |
+
+上面的例子来自一个故意把机器压满的测试（三个容器，每个同时发很多条命令）。加 `--json` 得到同样的数字，方便接监控。
+
 ## 升级
 
 一次重启一个进程，不要整个停掉。`daemon` 可以随时重启（结束它，`up` 会自动拉起新的）。

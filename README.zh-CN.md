@@ -23,7 +23,7 @@
 | 需要 | 说明 |
 |---|---|
 | AMD 显卡，amdgpu + KFD 驱动 | MI300X / MI308X / MI355X 都是这套驱动 |
-| Linux + Docker（runc ≥ 1.1）+ cgroup v2 | 在两台 8 卡机器上测试过：MI308X（Linux 5.15、Docker 29.1、runc 1.3）和 MI300X（Linux 5.15、Docker 27.5、runc 1.2） |
+| Linux + Docker（runc ≥ 1.1）+ cgroup v2 | 在 8 卡机器上测试过：MI308X（Linux 5.15、Docker 29.1、runc 1.3）和 MI300X（Linux 6.9、Docker 28.3、runc 1.2；前一版还在 Linux 5.15、Docker 27.5 上测过） |
 | 服务器上的 root（`sudo`） | 方式一只需要能起特权容器；方式二要 `sudo` |
 | python3 ≥ 3.9 | 只有方式二需要；不需要任何第三方包 |
 
@@ -113,6 +113,8 @@ card  state         for  job
 ```
 
 两个程序都写的是“第 0 张卡”，但落在了两张不同的卡上；卡都占满之后，再来的任务会出现在末尾的 `waiting:` 一栏里，轮到了自动继续。
+
+`hotdesk load` 看的不是这一刻，而是最近几分钟：卡有多少时间被占着、各个 agent 有百分之几的时间在等卡。这台服务器还能不能再加一个 agent，看这两个数（[docs/zh-CN/operations.md](docs/zh-CN/operations.md)）。
 
 ### 停掉
 

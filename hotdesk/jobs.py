@@ -112,6 +112,85 @@ class ProcReader:
         return tid
 
 
+_CHILDREN_FILE = None       # does this kernel list a thread's children in /proc? (CONFIG_PROC_CHILDREN; not all do)
+
+
+def _stat_ppid(pid: int) -> int:
+    with open(f"/proc/{pid}/stat", "rb") as f:
+        raw = f.read()
+    return int(raw[raw.rindex(b")") + 2:].split()[1])
+
+
+def _cgroup_pids(pid: int, max_dirs: int = 400) -> list:
+    """Every process in the cgroup of ``pid`` and in the cgroups below it (cgroup v2). A job that HotDesk
+    is holding sits one level below its container's cgroup: start from the container's."""
+    path = ""
+    with open(f"/proc/{pid}/cgroup") as f:
+        for line in f:
+            n, ctrl, rest = line.rstrip("\n").split(":", 2)
+            if n == "0" and ctrl == "":
+                path = rest
+    if "/hotdesk.pause." in path:
+        path = path[:path.index("/hotdesk.pause.")]
+    base = "/sys/fs/cgroup" + (path if path != "/" else "")
+    out, dirs = [], 0
+    for d, _sub, files in os.walk(base):
+        dirs += 1
+        if dirs > max_dirs:
+            break
+        if "cgroup.procs" in files:
+            try:
+                with open(os.path.join(d, "cgroup.procs")) as f:
+                    out.extend(int(x) for x in f.read().split())
+            except (OSError, ValueError):
+                pass
+    return out
+
+
+def descendants(root: int, limit: int = 3000, how: str = "") -> list:
+    """The process ``root`` and everything below it. Raises OSError when ``root`` is gone.
+
+    Where the kernel lists a thread's children (/proc/<pid>/task/<tid>/children) that is followed.
+    Where it does not (kernels built without CONFIG_PROC_CHILDREN), the processes of root's cgroup -
+    for a container: all its processes - are sorted by parent instead. ``how`` forces one way
+    ("children" or "cgroup"; for tests)."""
+    global _CHILDREN_FILE
+    if _CHILDREN_FILE is None:
+        _CHILDREN_FILE = os.path.exists(f"/proc/{os.getpid()}/task/{os.getpid()}/children")
+    os.stat(f"/proc/{root}")
+    if (how or ("children" if _CHILDREN_FILE else "cgroup")) == "children":
+        seen, stack, out = set(), [root], []
+        while stack and len(seen) < limit:
+            p = stack.pop()
+            if p in seen:
+                continue
+            seen.add(p)
+            out.append(p)
+            try:
+                for t in os.listdir(f"/proc/{p}/task"):
+                    with open(f"/proc/{p}/task/{t}/children") as f:
+                        stack.extend(int(x) for x in f.read().split())
+            except (OSError, ValueError):
+                if p == root:
+                    raise
+        return out
+    kids: dict = {}
+    for p in _cgroup_pids(root):
+        try:
+            kids.setdefault(_stat_ppid(p), []).append(p)
+        except (OSError, ValueError, IndexError):
+            pass
+    seen, stack, out = set(), [root], []
+    while stack and len(seen) < limit:
+        p = stack.pop()
+        if p in seen:
+            continue
+        seen.add(p)
+        out.append(p)
+        stack.extend(kids.get(p, ()))
+    return out
+
+
 def dumping_core(pid: int, proc: str = "/proc") -> bool:
     """The process has crashed and the system is still writing its core dump. It will never run
     again, but until the dump is written it has not gone either (and keeps what it holds)."""
