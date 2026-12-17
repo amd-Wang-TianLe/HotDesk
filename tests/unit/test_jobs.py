@@ -2,9 +2,10 @@
 """Job recognition on made-up process trees (no /proc, no GPU):  python3 tests/unit/test_jobs.py"""
 import os
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-from hotdesk.jobs import Proc, Recognizer  # noqa: E402
+from hotdesk.jobs import Proc, Recognizer, dumping_core  # noqa: E402
 
 C = "c" * 64          # the container
 D = "d" * 64          # another container
@@ -149,6 +150,18 @@ r = Recognizer(f)
 a, b, c = r.identify(310), r.identify(311), r.identify(410)
 ok &= check("kind of job = the launcher, not the shell wrapping it", a.sig == "python3 unittest.py --tp 4" and a.sig == b.sig)
 ok &= check("a second run of the same command (other shell, other temp file) is the same kind", c.sig == a.sig and c.key != a.key)
+
+# a process that has crashed and whose core dump is still being written (read from /proc/<pid>/status)
+with tempfile.TemporaryDirectory() as d:
+    for pid, text in ((1, "Name:\tpython3\nState:\tS (sleeping)\nCoreDumping:\t0\nThreads:\t9\n"),
+                      (2, "Name:\tpython3\nState:\tS (sleeping)\nCoreDumping:\t1\nThreads:\t9\n"),
+                      (3, "Name:\tpython3\nState:\tR (running)\n")):          # an old kernel: no such line
+        os.mkdir(os.path.join(d, str(pid)))
+        with open(os.path.join(d, str(pid), "status"), "w") as fh:
+            fh.write(text)
+    ok &= check("writing its core dump: told from the process's status", dumping_core(2, d) and not dumping_core(1, d))
+    ok &= check("no such line, or no such process: not dumping", not dumping_core(3, d) and not dumping_core(4, d))
+ok &= check("this very process is not dumping", not dumping_core(os.getpid()))
 
 print("ALL OK" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)

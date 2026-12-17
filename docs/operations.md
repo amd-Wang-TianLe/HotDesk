@@ -9,15 +9,30 @@
   into such a container is refused ("failed to connect with seccomp agent"). So: **stop the
   managed containers before stopping HotDesk**; to upgrade, restart one of its processes at a
   time rather than all of it.
-- **Any single one of the three processes may die** (each tested with `kill -9`): if the daemon
-  dies, the keeper keeps the waiting calls and a new daemon carries on; if the keeper dies, the
-  daemon still holds a copy of every descriptor and hands them to the new keeper; if the viewer
-  dies, a new one lays the views into the containers again within about 2 s. `up` restarts
-  whichever died.
+- **Any single one of the three processes may die** (each tested with `kill -9`, and killed at
+  random in the long mixed run): if the daemon dies, the keeper keeps the waiting calls and a new
+  daemon carries on; if the keeper dies, the daemon still holds a copy of every descriptor and
+  hands them to the new keeper (for the fraction of a second until the new keeper is up, a new
+  `docker exec` into a managed container is refused); if the viewer dies (a crash, `kill -9`),
+  the daemon takes its dead views out at once (within 0.1 s) and a new viewer lays them again.
+  The daemon picks the moment: a view goes into a container when no program there is reading the
+  card list, and programs that start meanwhile wait at the gate (under a second). For those two
+  or three seconds the containers see the driver's own files: cards in physical order, other
+  users' load visible. A program that is **initialising its GPU runtime at the very moment the
+  viewer is killed** fails with "no GPU found" and has to be run again; nothing else is
+  affected. `up` restarts whichever died.
 - **Stopping all of HotDesk and starting it again**: containers need no restart and new
-  `docker exec` commands use the cards as before. But jobs computing during the outage fail at
-  their next memory allocation, and a process that kept running inside a container (a resident
-  agent) cannot use a card in commands it issues afterwards until that process is restarted.
+  `docker exec` commands use the cards as before. But jobs computing during the outage fail or
+  crash at their next memory allocation, and a process that kept running inside a container (a
+  resident agent) cannot use a card in commands it issues afterwards until that process is
+  restarted. Processes that were on a card before the stop and are still there are recognised
+  as their jobs again when HotDesk is back.
+- **A crashed job may take minutes to go.** On a machine that writes crash dumps (apport, the
+  Ubuntu default, or systemd-coredump) the process has not exited until its memory is written
+  to the dump file; until then it keeps its card memory and its card (about 3 minutes measured
+  for a PyTorch process). HotDesk recognises that state: if the job holds less than 10 % of the
+  card's memory, the card is lent to whoever waits at once (`hotdesk status` shows the crashed
+  job as `lent`); a job holding more keeps the card until the dump is written.
 - `hotdesk status` prints a note when one job has different programs on one card at the same
   time: most likely a home-made workflow that is not registered (see [The rules in detail](rules.md)).
 
@@ -68,8 +83,13 @@ The brackets hold the first 12 characters of the container id, followed by the c
 ## Upgrading
 
 Restart one process at a time, never all of it. The `daemon` may be restarted at any moment
-(kill it; `up` starts a new one). The `keeper` and the `viewer` are also started again and
-recover, but pick a moment when no job is initialising. After changing the code, end the three
+(end it; `up` starts a new one). A `viewer` that is ended normally (without `-9`) tells the
+daemon first; the daemon takes the views out of each container when no program there is
+reading the card list, then the viewer exits. Programs starting meanwhile only wait a little
+longer at the gate (measured: 300 jobs started in bursts all ran, the longest wait 1.1 s).
+After the `keeper` is ended, `docker exec` into a managed container is refused for the
+fraction of a second until the new keeper is up: do it when nobody issues commands. After
+changing the code, end the three
 processes one after another - `daemon`, `viewer`, `keeper` (e.g. `sudo pkill -f 'hotdesk daemon'`) -
 waiting each time for `up` to print that it `is up` again; they come back with the new code.
 

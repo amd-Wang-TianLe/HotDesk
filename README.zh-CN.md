@@ -23,7 +23,7 @@
 | 需要 | 说明 |
 |---|---|
 | AMD 显卡，amdgpu + KFD 驱动 | MI300X / MI308X / MI355X 都是这套驱动 |
-| Linux + Docker（runc ≥ 1.1）+ cgroup v2 | 在 Linux 5.15、Docker 29.1、runc 1.3 上测试过 |
+| Linux + Docker（runc ≥ 1.1）+ cgroup v2 | 在两台 8 卡机器上测试过：MI308X（Linux 5.15、Docker 29.1、runc 1.3）和 MI300X（Linux 5.15、Docker 27.5、runc 1.2） |
 | 服务器上的 root（`sudo`） | 方式一只需要能起特权容器；方式二要 `sudo` |
 | python3 ≥ 3.9 | 只有方式二需要；不需要任何第三方包 |
 

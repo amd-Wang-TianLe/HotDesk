@@ -6,7 +6,13 @@ of the five kinds through `docker exec`; stand-ins for Claude Code / Codex / Gem
 few commands in parallel; jobs of 2 or 4 processes on as many cards; jobs that take a second
 card half-way; jobs that hold their card and do nothing (some wake up again, some hold a lot
 of memory); programs that ask how much memory is left and then take 20-150 GB; status queries;
-jobs killed at a random moment; the gatekeeper restarted now and then.
+jobs killed at a random moment; the daemon restarted now and then; the keeper killed (`kill -9`)
+now and then; the viewer killed or ended normally (as in an upgrade) now and then - each started
+again, the way `hotdesk up` does it.
+
+A job that is initialising its GPU runtime at the very instant the viewer is killed finds no GPU
+(a documented limit); such jobs are counted on their own. Ending the viewer normally must not
+cost any job.
 
 Checked: every job that was not killed ends with the right result; the independent referee
 never sees two jobs computing on one card (except a holder whose lent card is in use, for the
@@ -14,8 +20,10 @@ moment between its waking up and being held); nobody waits forever; no internal 
 
     SOAK_S=10800 SOAK_SEED=1 python3 tests/gpu/s09_soak.py        (default: 600 s)
 """
+import json
 import os
 import random
+import re
 import sys
 import threading
 import time
@@ -26,6 +34,7 @@ from lib import KINDS, Bench, sh  # noqa: E402
 DUR = float(os.environ.get("SOAK_S", "600"))
 SEED = int(os.environ.get("SOAK_SEED", "1"))
 CAP = int(os.environ.get("SOAK_CAP", "22"))             # commands in flight at most
+KILLS = os.environ.get("SOAK_KILLS", "1") == "1"        # also kill the viewer and the keeper now and then
 IDLE = 30
 GATE = ("--idle-lend-s", str(IDLE))
 rng = random.Random(SEED)
@@ -58,7 +67,7 @@ foot0 = footprint()
 K = list(KINDS)
 SECS = (2.0, 3.0, 5.0)                                  # a few fixed lengths: results are compared with stored references
 handles, count, n = [], {}, [0]
-restarts, skipped = [], [0]
+restarts, skipped, kills = [], [0], []
 
 
 def lab(tag):
@@ -147,28 +156,79 @@ def restart():
     return True
 
 
+def recent_events(n=300):
+    out = []
+    for line in sh(["sudo", "-n", "tail", "-n", str(n), b.events]).stdout.splitlines():
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            pass
+    return out
+
+
+def running(pid):
+    try:
+        return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0] not in ("Z", "X")
+    except (OSError, IndexError):
+        return False
+
+
+def part_kill(part):
+    """End the viewer or the keeper and start a new one, as `hotdesk up` does (the daemon stays up).
+    The keeper is killed; the viewer is killed or, every other time, ended normally."""
+    t = time.time()
+    sig = "KILL" if part == "keeper" or sum(p == "viewer" for _, p, _s in kills) % 2 == 0 else "TERM"
+    if part == "keeper":
+        time.sleep(1.0)        # while there is no keeper, docker refuses to start a command in a managed container:
+    old = [int(x) for x in sh(["pgrep", "-f", f"python3 -m hotdesk {part}"]).stdout.split()]   # let those just issued get in first
+    t_sig = time.time()
+    sh(["sudo", "-n", "kill", f"-{sig}"] + [str(x) for x in old])
+    b.wait_for(lambda: not any(running(x) for x in old), 12, 0.02)    # (a viewer that is ended hands its views back first)
+    time.sleep(0.3)                                      # about what `up` needs to notice and start a new one
+    (b.viewer_start if part == "viewer" else b.keeper_start)()
+    if part == "keeper":       # ... and issue the next one when the daemon has handed the descriptors to the new keeper
+        b.wait_for(lambda: any(e["ev"] == "keeper_back" and e["t"] > t for e in recent_events()), 10, 0.1)
+    kills.append((t_sig, part, sig))
+
+
 ACTIONS = [(single, 34), (agent, 12), (multi, 9), (second, 4), (holder, 4), (sizing, 6), (query, 14), (victim, 7)]
 t0 = time.time()
 t_restart = t0 + rng.uniform(240, 420)
+t_kill = {"viewer": t0 + rng.uniform(100, 200), "keeper": t0 + rng.uniform(430, 520)} if KILLS else {}
 last_note = t0
 while time.time() - t0 < DUR:
     if sum(1 for t, _ in handles if t.is_alive()) < CAP:
         rng.choices([a for a, _ in ACTIONS], [w for _, w in ACTIONS])[0]()
     if time.time() > t_restart:
         t_restart = time.time() + (rng.uniform(300, 600) if restart() else 15)
+    for part, t in t_kill.items():
+        if time.time() > t and abs(time.time() - (restarts[-1] if restarts else 0)) > 20 and t_restart - time.time() > 20:
+            part_kill(part)                              # (not right next to a daemon restart: one part at a time)
+            t_kill[part] = time.time() + (rng.uniform(150, 250) if DUR <= 900 else rng.uniform(500, 1000))
     if time.time() - last_note > 300:
         last_note = time.time()
         handles[:] = [(t, j) for t, j in handles if t.is_alive()]
-        print(f"  ... {(time.time() - t0) / 60:.0f} 分钟：一共发出 {sum(count.values())} 条命令，还在跑的 {len(handles)} 条，重启门卫 {len(restarts)} 次", flush=True)
+        print(f"  ... {(time.time() - t0) / 60:.0f} 分钟：一共发出 {sum(count.values())} 条命令，还在跑的 {len(handles)} 条，重启门卫 {len(restarts)} 次，"
+              f"viewer 被强杀 / 正常结束 {sum(p == 'viewer' and g == 'KILL' for _, p, g in kills)} / "
+              f"{sum(p == 'viewer' and g == 'TERM' for _, p, g in kills)} 次、keeper 被强杀 {sum(p == 'keeper' for _, p, _g in kills)} 次", flush=True)
     time.sleep(rng.uniform(0.25, 1.9))
-print(f"  ... 不再发新命令，等剩下的跑完", flush=True)
+print("  ... 不再发新命令，等剩下的跑完", flush=True)
 b.wait([(t, j) for t, j in handles if t.is_alive()], 900)
 time.sleep(2.0)
 b.referee_stop()
 
 # ---- every job that was not killed ended with the right result ----------------------------------------------
 jobs = [j for j in b.jobs]
-bad, timed_out, waits, by_what = [], [], [], {}
+bad, timed_out, waits, by_what, caught = [], [], [], {}, []
+v_killed = [t for t, p, g in kills if p == "viewer" and g == "KILL"]
+
+
+def no_gpu_at_kill(j):
+    """The job found no GPU, and it was starting up at an instant the viewer was killed."""
+    return bool(j.t_launch and any(-0.5 < t - j.t_launch < 8.0 for t in v_killed)
+                and re.search(r"No HIP GPUs|hipInit|hipGetDeviceCount|NoDevice|no device", (j.err or "") + (j.out or "")[-600:], re.I))
+
+
 for j in jobs:
     what = getattr(j, "what", "?")
     s_ = by_what.setdefault(what, {"n": 0, "ok": 0})
@@ -192,12 +252,18 @@ for j in jobs:
         for r in j.results():
             if "first_use_s" in r:
                 waits.append(r["first_use_s"])
+    if not good and j.rc not in (None, -999) and no_gpu_at_kill(j):
+        caught.append(j.label)                           # the documented limit; counted, not hidden
+        s_["caught"] = s_.get("caught", 0) + 1
+        continue
     s_["ok"] += good
     if not good:
         bad.append(f"{j.label}（{what}，{KINDS.get(j.kind, j.kind)}）exit {j.rc} {(j.err or '').strip()[-120:]}")
 total = len(jobs)
-b.check(f"{DUR / 3600:.1f} 小时里发出的 {total} 条命令：没被杀的全部正常结束，结果全部正确", not bad,
-        "；".join(f"{k} {v['ok']}/{v['n']}" for k, v in sorted(by_what.items())) + ("；出错的：" + " | ".join(bad[:6]) if bad else ""))
+b.check(f"{DUR / 3600:.1f} 小时里发出的 {total} 条命令：没被杀的全部正常结束，结果全部正确"
+        + (f"（viewer 被强杀的那一瞬间正在初始化显卡、报“找不到显卡”的 {len(caught)} 条除外）" if caught else ""), not bad,
+        "；".join(f"{k} {v['ok']}/{v['n'] - v.get('caught', 0)}" for k, v in sorted(by_what.items()))
+        + ("；出错的：" + " | ".join(bad[:6]) if bad else ""))
 b.check("没有任务永远等：所有命令都在限时内结束", not timed_out, (f"超时的 {timed_out[:8]}" if timed_out else
         f"第一次用卡最长等了 {max(waits):.1f} 秒，中位数 {sorted(waits)[len(waits) // 2]:.2f} 秒，超过 10 秒的 {sum(w > 10 for w in waits)} 次" if waits else ""))
 
@@ -240,9 +306,23 @@ b.check("门卫的三个进程没有越跑越大：打开的描述符没有增�
         all(k in foot1 for k in foot0) and all(g["fds"] <= 12 and g["rss_mb"] <= 150 for g in grow.values()),
         "；".join(f"{k}：描述符 {foot0[k]['fds']} → {foot1.get(k, {}).get('fds')}，内存 {foot0[k]['rss_mb']} → {foot1.get(k, {}).get('rss_mb')} MB" for k in foot0))
 errs = [e for e in ev if e["ev"] in ("error", "view_failed", "pause_failed")]
-b.check("整个过程门卫没有报过内部错误", not errs, f"门卫被重启 {len(restarts)} 次（另有 {skipped[0]} 次因为有卡借出而推迟）" + (f"；{errs[:3]}" if errs else ""))
+n_vk, n_vt = sum(p == "viewer" and g == "KILL" for _, p, g in kills), sum(p == "viewer" and g == "TERM" for _, p, g in kills)
+n_v, n_k = n_vk + n_vt, sum(p == "keeper" for _, p, _g in kills)
+b.check("整个过程门卫没有报过内部错误", not errs, f"daemon 被重启 {len(restarts)} 次（另有 {skipped[0]} 次因为有卡借出而推迟）"
+        + (f"，viewer 被强杀 {n_vk} 次、正常结束 {n_vt} 次，keeper 被强杀 {n_k} 次" if KILLS else "") + (f"；{errs[:3]}" if errs else ""))
+if KILLS:
+    back = [e for e in ev if e["ev"] == "keeper_back"]
+    gone = [e for e in ev if e["ev"] == "view_detached"]
+    laid = [e for e in ev if e["ev"] == "view"]
+    held = [e for e in ev if e["ev"] == "runtime_start_waited"]
+    b.check("viewer、keeper 每次被结束后都恢复了：视图重新铺好，各容器的门没有断", len(back) >= n_k and len(gone) >= n_v
+            and len(laid) >= n_v and (not back or all(e.get("handed_back", 0) >= 1 for e in back)),
+            f"viewer 没了之后撤掉失效视图共 {sum(e.get('mounts', 0) for e in gone)} 个挂载点，重新铺视图 {len(laid)} 次；"
+            f"铺或收视图时让正要读卡列表的程序在门口等了 {len(held)} 次，最长 {max((e['waited'] for e in held), default=0):.2f} 秒；"
+            f"daemon 把句柄交还给新 keeper {len(back)} 次")
 st = b.status().get("stats", {})
 b.notes["soak"] = {"seconds": DUR, "seed": SEED, "commands": total, "by_what": by_what, "restarts": len(restarts),
+                   "viewer_kills": n_vk, "viewer_ended": n_vt, "keeper_kills": n_k, "caught_by_viewer_kill": caught,
                    "lend": len([e for e in ev if e["ev"] == "lend"]), "held": len([e for e in ev if e["ev"] == "paused"]),
                    "relief": len([e for e in ev if e["ev"] == "deadlock_relief"]), "parked": len([e for e in ev if e["ev"] == "park"]),
                    "samples": b.referee.get("samples", 0), "waits": {"max": round(max(waits), 2) if waits else 0,

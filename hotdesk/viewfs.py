@@ -36,6 +36,7 @@ import ctypes
 import errno
 import os
 import re
+import signal
 import stat
 import struct
 import time
@@ -411,7 +412,9 @@ class View:
     def mount(self, ns_pid: int) -> int:
         """Start mounting inside the mount namespace of process ``ns_pid``. Returns the helper's pid;
         the caller must keep serving requests until the helper has exited (the mounts look names up)."""
-        self.fd = os.open("/dev/fuse", os.O_RDWR | os.O_CLOEXEC)
+        # (non-blocking: one loop serves many views, and a request it was told about may be gone again
+        # by the time it reads - the asker was killed. A blocking read would then wait for the next one.)
+        self.fd = os.open("/dev/fuse", os.O_RDWR | os.O_CLOEXEC | os.O_NONBLOCK)
         os.set_inheritable(self.fd, True)
         tg = self.targets()
         stale = leftovers(ns_pid)                 # mounts of a viewer that is gone (it was killed): take them out first
@@ -443,7 +446,7 @@ class View:
         tg = self.targets()
         pid = os.fork()
         if pid:
-            os.waitpid(pid, 0)
+            _wait(pid, 10.0)
             return
         try:
             ns = os.open(f"/proc/{ns_pid}/ns/mnt", os.O_RDONLY)
@@ -456,8 +459,66 @@ class View:
             os._exit(0)
 
 
-def leftovers(ns_pid: int) -> list:
-    """Mount points of HotDesk views in the mount namespace of ``ns_pid``, innermost first."""
+def _wait(pid: int, limit_s: float) -> bool:
+    """Wait for a helper process, but not for ever: after ``limit_s`` it is killed. True if it ended by itself."""
+    end = time.monotonic() + limit_s
+    while True:
+        done, _ = os.waitpid(pid, os.WNOHANG)
+        if done:
+            return True
+        if time.monotonic() > end:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+            os.waitpid(pid, 0)
+            return False
+        time.sleep(0.002)
+
+
+def detach(ns_pid: int, wait_s: float = 5.0) -> int:
+    """Take the HotDesk view mounts whose serving process has died out of the mount namespace of
+    ``ns_pid``. A dead view answers every read with an error; the kernel's own files underneath do
+    not. Views that are still being served are left alone. Returns how many mounts were taken out."""
+    groups = {}
+    for dev, target in leftovers(ns_pid, with_dev=True):
+        groups.setdefault(dev, []).append(target)
+    if not groups:
+        return 0
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid:
+        os.close(w)
+        n = 0
+        _wait(pid, wait_s)                        # the helper asks each view one question; do not wait for ever on a stuck one
+        try:
+            n = len(os.read(r, 1 << 16))
+        except OSError:
+            pass
+        os.close(r)
+        return n
+    try:
+        os.close(r)
+        ns = os.open(f"/proc/{ns_pid}/ns/mnt", os.O_RDONLY)
+        if libc.setns(ns, CLONE_NEWNS) == 0:
+            for targets in groups.values():       # one file system (one viewer's view of this container) per group
+                try:
+                    os.statvfs(targets[0])        # always asked of the serving process, never answered from a cache
+                except OSError as e:
+                    if e.errno != errno.ENOTCONN:
+                        continue
+                else:
+                    continue
+                for target in targets:
+                    if libc.umount2(target.encode(), MNT_DETACH) == 0:
+                        os.write(w, b".")
+    finally:
+        os._exit(0)
+
+
+def leftovers(ns_pid: int, with_dev: bool = False) -> list:
+    """Mount points of HotDesk views in the mount namespace of ``ns_pid``, innermost first
+    (with_dev: pairs of (device number of the file system, mount point))."""
     out = []
     try:
         with open(f"/proc/{ns_pid}/mountinfo") as f:
@@ -465,7 +526,8 @@ def leftovers(ns_pid: int) -> list:
                 left, _, right = line.partition(" - ")
                 r = right.split()
                 if len(r) >= 2 and r[0].startswith("fuse") and r[1] == "hotdesk":
-                    out.append(left.split()[4])
+                    f_ = left.split()
+                    out.append((f_[2], f_[4]) if with_dev else f_[4])
     except (OSError, IndexError):
         pass
     return out[::-1]

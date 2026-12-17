@@ -14,7 +14,7 @@ Messages (one JSON object per packet, answered with one JSON object):
     {"op": "cards", "on": {"<gpu id>": ["<agent>", ...]}, "external": [<gpu id>, ...],
      "pids": {"<pid>": "<agent>"}}                                                       who is on which card now
     {"op": "config", "harness": ["<regex>", ...]}                                        extra agent programs
-    {"op": "unmount", "container": "<id>"}        {"op": "status"}
+    {"op": "unmount", "container": "<id>"}        {"op": "status"}        {"op": "views"}
 """
 from __future__ import annotations
 
@@ -28,6 +28,7 @@ import time
 from .devices import amd_kfd as kfd
 from .jobs import Recognizer, name_of
 from .looks import IdleLooks
+from .selfcheck import Watch
 from .viewfs import NODES, Topology, View, _read
 
 
@@ -40,6 +41,8 @@ def cgroup_dir(pid: int) -> str:
     for line in lines:
         _n, ctrl, path = line.split(":", 2)
         if ctrl == "":
+            if "/hotdesk.pause." in path:             # a job HotDesk is holding sits one level below its container's
+                path = path[:path.index("/hotdesk.pause.")]   # cgroup, and that level is frozen: stay out of it
             return "/sys/fs/cgroup" + path
     for line in lines:
         _n, ctrl, path = line.split(":", 2)
@@ -68,6 +71,9 @@ class Viewer:
         self.poll.register(self.srv.fileno(), select.POLLIN)
         self.clients: dict[int, socket.socket] = {}
         self.stop = False
+        self.leaving = False                          # told to end: the daemon is asked to pick the moment for each view to go
+        self.daemon_fd = -1                           # the connection the daemon talks to us on
+        self.watch = Watch("viewer")
         # for "how busy does a card look to this reader"
         self.recog = Recognizer()
         self.occ: dict = {"on": {}, "external": set()}
@@ -167,8 +173,12 @@ class Viewer:
             finally:
                 os._exit(0)
         os.close(w)
+        data = b""
         try:
-            data = os.read(r, 4096)
+            if select.select([r], [], [], 3.0)[0]:    # never wait for ever for a helper (its cgroup may be frozen)
+                data = os.read(r, 4096)
+            else:
+                os.kill(child, signal.SIGKILL)
         finally:
             os.close(r)
             os.waitpid(child, 0)
@@ -190,6 +200,7 @@ class Viewer:
         self.views[container] = v
         status, end = None, time.monotonic() + 10
         while status is None:                       # the helper's mounts look names up in our file system
+            self.watch.alive()
             self.pump(20, commands=False)
             done, st = os.waitpid(helper, os.WNOHANG)
             if done:
@@ -223,7 +234,6 @@ class Viewer:
             return {"ok": True, "already": True}
         pid = getattr(v, "ns_pid", 0)
         if not os.path.exists(f"/proc/{pid}/ns/mnt"):          # that process is gone: any other one of the container
-            cg = ""
             for p in os.listdir("/proc"):
                 if p.isdigit():
                     try:
@@ -243,9 +253,9 @@ class Viewer:
         if op == "mount":
             return self.mount(m["container"], int(m["pid"]))
         if op == "order":
-            mounted = True
-            if m.get("container") and m["container"] not in self.views:      # e.g. the viewer was restarted
-                mounted = self.mount(m["container"], int(m["pid"])).get("ok", False)
+            # (The view is not laid here: the daemon picks the moment, see Daemon.lay_views. A reply
+            # with mounted = False tells it that this container has no view - we were restarted.)
+            mounted = not m.get("container") or m["container"] in self.views
             if self.default is None:
                 self.orders[int(m["pid"])] = [int(x) for x in m["order"]]
                 if len(self.orders) > 100000:
@@ -273,7 +283,9 @@ class Viewer:
         if op == "unmount":
             return self.unmount(m["container"])
         if op == "ping":
-            return {"ok": True}
+            return {"ok": True, "leaving": self.leaving}
+        if op == "views":                              # which containers have a view (asked by a new daemon)
+            return {"ok": True, "containers": sorted(self.views)}
         if op == "sizes":                              # how big our tables are (and, when asked for at start, where memory goes)
             out = {"ok": True, "seen": len(self.recog.seen), "parent_of": len(self.recog.parent_of), "agents": len(self._agents),
                    "orders": len(self.orders) if self.default is None else 0, "pid_agent": len(self.pid_agent),
@@ -299,43 +311,75 @@ class Viewer:
         return {"ok": False, "why": "unknown op"}
 
     def pump(self, timeout_ms: int, commands: bool = True) -> None:
-        for fd, ev in self.poll.poll(timeout_ms):
-            if fd in self.by_fd:
-                v = self.views.get(self.by_fd[fd])
-                if v is None or not v.serve_once():
-                    self._drop(fd)                     # the container is gone
-            elif fd == self.srv.fileno():
-                c, _ = self.srv.accept()
-                self.clients[c.fileno()] = c
-                self.poll.register(c.fileno(), select.POLLIN)
-            elif fd in self.clients and commands:
-                c = self.clients[fd]
-                try:
-                    data = c.recv(1 << 16)
-                except OSError:
-                    data = b""
-                if not data:
-                    self.poll.unregister(fd)
-                    c.close()
-                    del self.clients[fd]
-                    continue
-                try:
-                    reply = self.command(json.loads(data))
-                except Exception as e:
-                    reply = {"ok": False, "why": repr(e)}
-                try:
-                    c.send(json.dumps(reply).encode())
-                except OSError:
-                    pass
+        """Serve what is waiting: requests of the views, and (unless a view is being laid) commands."""
+        for fd, _ev in self.poll.poll(timeout_ms):
+            try:                                       # one request that goes wrong must not keep the others waiting
+                self._one(fd, commands)
+            except Exception:
+                self.watch.caught(f"a request (descriptor {fd})")
+
+    def _one(self, fd: int, commands: bool) -> None:
+        if fd in self.by_fd:
+            v = self.views.get(self.by_fd[fd])
+            if v is None or v.fd != fd or not v.serve_once():
+                self._drop(fd)                         # the container is gone
+        elif fd == self.srv.fileno():
+            c, _ = self.srv.accept()
+            c.settimeout(2.0)                          # a caller that does not take its answer cannot stop us
+            self.clients[c.fileno()] = c
+            self.poll.register(c.fileno(), select.POLLIN)
+        elif fd in self.clients:
+            if not commands:
+                return
+            c = self.clients[fd]
+            try:
+                data = c.recv(1 << 16)
+            except OSError:
+                data = b""
+            if not data:
+                self._hangup(fd)
+                return
+            try:
+                msg = json.loads(data)
+                if msg.get("op") in ("config", "cards"):
+                    self.daemon_fd = fd
+                reply = self.command(msg)
+            except Exception as e:
+                self.watch.caught("a command")
+                reply = {"ok": False, "why": repr(e)}
+            try:
+                c.send(json.dumps(reply).encode())
+            except OSError:
+                self._hangup(fd)
+        else:                                          # nobody's: stop hearing about it
+            try:
+                self.poll.unregister(fd)
+            except (KeyError, OSError):
+                pass
+
+    def _hangup(self, fd: int) -> None:
+        c = self.clients.pop(fd, None)
+        try:
+            self.poll.unregister(fd)
+        except (KeyError, OSError):
+            pass
+        if c is not None:
+            try:
+                c.close()
+            except OSError:
+                pass
 
     def run(self) -> None:
         if os.environ.get("HOTDESK_TRACEMALLOC"):         # diagnostics: the "sizes" command then also says where memory goes
             import tracemalloc
             tracemalloc.start(1)
-        signal.signal(signal.SIGTERM, lambda *_: setattr(self, "stop", True))
-        signal.signal(signal.SIGINT, lambda *_: setattr(self, "stop", True))
+        def end(*_):                                # (leaving is set at once: the daemon's next ping must hear it)
+            self.stop = self.leaving = True
+        signal.signal(signal.SIGTERM, end)
+        signal.signal(signal.SIGINT, end)
         t_sweep = time.monotonic()
         while not self.stop:
+            self.watch.alive()                      # (a loop that stands still prints where, see selfcheck.py)
             try:
                 self.pump(500)
                 if time.monotonic() - t_sweep > 60 and self.default is None:    # card orders of processes that are gone
@@ -345,12 +389,26 @@ class Viewer:
                     for v in self.views.values():                               # names of processes that have left the driver
                         v.purge_gone()
             except Exception:
-                pass
+                self.watch.caught("the main loop")
+        # Told to end. A view that goes away under a program that is just reading the card list leaves it
+        # with half a picture, so while a daemon is listening it takes the views out, each when nobody
+        # there is reading (it learns that we are leaving from its next ping). Without a daemon, or if
+        # it takes too long, we take out what is left ourselves.
+        self.leaving = True
+        end = time.monotonic() + 8.0
+        while self.views and self.daemon_fd in self.clients and time.monotonic() < end:
+            self.watch.alive()
+            try:
+                self.pump(100)
+            except Exception:
+                self.watch.caught("the main loop")
         for c in list(self.views):                  # leave no dead file system behind in running containers
+            self.watch.alive()
             try:
                 self.unmount(c)
             except Exception:
-                pass
+                self.watch.caught("taking a view out")
+        self.watch.off()
 
 
 class _Default(dict):
@@ -372,6 +430,8 @@ class ViewClient:
         self.sock = None
         self.t_try = 0.0
         self.fresh = False                            # set when a new connection was made: resend what the viewer must know
+        self.lost = False                             # set when a connection we had was found broken
+        self.timed_out = False                        # the last call got no answer in time (the viewer is there, but stuck)
 
     def _connect(self) -> bool:
         if self.sock is not None:
@@ -381,7 +441,7 @@ class ViewClient:
         self.t_try = time.monotonic()
         try:
             s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-            s.settimeout(15)
+            s.settimeout(2.0)
             s.connect(self.path)
             self.sock = s
             self.fresh = True
@@ -389,19 +449,44 @@ class ViewClient:
         except OSError:
             return False
 
-    def call(self, msg: dict) -> dict | None:
+    def _drop(self, gone: bool = True) -> None:
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+        self.sock = None
+        self.lost |= gone
+
+    def peer_gone(self) -> bool:
+        """True (once) when the viewer we were connected to has gone away - noticed here, or by a
+        call that failed since the last time this was asked."""
+        if self.sock is not None:
+            try:
+                if select.select([self.sock], [], [], 0)[0] and self.sock.recv(1, socket.MSG_PEEK) == b"":
+                    self._drop()                      # readable with nothing to read: the other end is closed
+            except (BlockingIOError, InterruptedError):
+                pass
+            except (OSError, ValueError):
+                self._drop()
+        gone, self.lost = self.lost, False
+        return gone
+
+    def call(self, msg: dict, timeout: float | None = None) -> dict | None:
+        """One request, one answer. The daemon is a single loop: it must not wait long for the viewer.
+        Laying a view or taking one out may take a moment; everything else is answered at once."""
         if not self._connect():
             return None
         try:
+            self.timed_out = False
+            self.sock.settimeout(timeout if timeout is not None else 12.0 if msg.get("op") in ("mount", "unmount") else 2.0)
             self.sock.send(json.dumps(msg).encode())
             data = self.sock.recv(1 << 16)
             if not data:
                 raise OSError("closed")
             return json.loads(data)
-        except (OSError, ValueError):
-            try:
-                self.sock.close()
-            except OSError:
-                pass
-            self.sock = None
+        except (OSError, ValueError) as e:               # no answer in time, or nonsense: start over, it may well be alive
+            self.timed_out = isinstance(e, socket.timeout)
+            self._drop(gone=not isinstance(e, (socket.timeout, ValueError)))
+            if self.timed_out:                           # a viewer that does not answer: leave it alone for a while,
+                self.t_try = time.monotonic() + 8.0      # the daemon's loop must not spend its time waiting for it
             return None

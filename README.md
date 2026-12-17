@@ -28,7 +28,7 @@ Three steps: start HotDesk → start your containers with one extra option → l
 | | |
 |---|---|
 | AMD GPUs with the amdgpu + KFD driver | MI300X / MI308X / MI355X all use it |
-| Linux + Docker (runc >= 1.1) + cgroup v2 | tested on Linux 5.15, Docker 29.1, runc 1.3 |
+| Linux + Docker (runc >= 1.1) + cgroup v2 | tested on two 8-card machines: MI308X (Linux 5.15, Docker 29.1, runc 1.3) and MI300X (Linux 5.15, Docker 27.5, runc 1.2) |
 | root on the server (`sudo`) | way one only needs permission to start a privileged container; way two needs `sudo` |
 | python3 >= 3.9 | only for way two; no third-party packages |
 

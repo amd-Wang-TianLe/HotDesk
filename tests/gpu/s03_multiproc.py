@@ -2,13 +2,12 @@
 """Scenario "one command, several processes": a command that is really many processes must be
 treated as one job - its processes never wait for each other - while other jobs still wait for it.
 """
-import json
 import os
 import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from lib import HD, KINDS, N, Bench, Job, sh, timeline  # noqa: E402
+from lib import KINDS, N, Bench, Job  # noqa: E402
 
 b = Bench("s03_multiproc", "一条命令多进程：算同一个任务，不互相等")
 b.gate_start("--no-spread")          # this scenario is about queueing on one card: keep the cards' real numbers
@@ -109,10 +108,22 @@ for i, kind in enumerate(KINDS):
 b.run()
 b.check_results(E)
 b.check("E. 五种程序各做成“一条命令两个进程、用两张卡”：每条命令的两个进程同时在算", all(together(spans(j)) for j in E))
-order = sorted(E, key=lambda j: min(s[0] for s in spans(j)) if spans(j) else 0)
-gaps = [min(s[0] for s in spans(order[i + 1])) - max(s[1] for s in spans(order[i])) for i in range(len(order) - 1) if spans(order[i]) and spans(order[i + 1])]
-b.check("E. 5 条这样的命令抢同样两张卡：一条命令整个跑完，下一条才开始（没有各占一张互相等）", len(gaps) == 4 and all(g > -0.05 for g in gaps),
-        "顺序 " + " → ".join(f"{j.label}（{KINDS[j.kind]}）" for j in order) + "；相邻间隔（秒）" + ", ".join(f"{g:.2f}" for g in gaps))
+# Card by card: the process of one command has left before the next command's process starts, and the
+# commands come in the same order on both cards. (Not "a whole command has finished": its two processes
+# start and end a moment apart, and each card goes to the next command as soon as that card is free.)
+on_card = {}
+for j in E:
+    for r in j.results():
+        on_card.setdefault(r.get("device"), []).append((r["t_loop0"], r["t_loop0"] + r["loop_s"], j))
+orders, gaps = [], []
+for dev in sorted(on_card):
+    seq = sorted(on_card[dev], key=lambda x: x[0])
+    orders.append([x[2].label for x in seq])
+    gaps += [seq[i + 1][0] - seq[i][1] for i in range(len(seq) - 1)]
+order = [j for label in (orders[0] if orders else []) for j in E if j.label == label]
+b.check("E. 5 条这样的命令抢同样两张卡：每张卡上都是前一条命令的进程走了、下一条的才上，两张卡上先后顺序一样（没有各占一张互相等）",
+        len(orders) == 2 and len(orders[0]) == 5 and orders[0] == orders[1] and all(g > -0.05 for g in gaps),
+        "顺序 " + " → ".join(f"{j.label}（{KINDS[j.kind]}）" for j in order) + "；每张卡上相邻两条命令的间隔（秒）" + ", ".join(f"{g:.2f}" for g in gaps))
 b.referee_stop()
 b.check_exclusive()
 b.notes["parts"] = {"A": [dict(r, label=r["label"]) for r in J.results()] + ([X.result] if X.result else []),

@@ -2,7 +2,9 @@
 """Scenario "results and timing": does a job measure the same numbers as when it is alone?
 
 Part 1, for each kind of program, two jobs wanting the same card at the same moment:
-    alone (calibration)  /  with HotDesk (they queue)  /  without HotDesk (they collide).
+    alone  /  with HotDesk (they queue)  /  without HotDesk (they collide).
+The run alone is done three times: machines differ in how much the same program varies from run
+to run (1-2 % on one, 3 % on another), and "the same as alone" means "not outside that range".
 Part 2, profilers wrapped around a job that has to wait at the gate: torch.profiler inside a
 Python job, rocprofv3 around a HIP program and around a Python program.
 """
@@ -12,7 +14,7 @@ import sqlite3
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from lib import KINDS, RUN, Bench, sh  # noqa: E402
+from lib import KINDS, Bench, sh  # noqa: E402
 
 b = Bench("s08_timing", "结果和计时：独占、共用有门卫、共用没门卫；包着 profiler 跑")
 b.gate_start("--no-spread")          # this scenario is about queueing on one card: keep the cards' real numbers
@@ -20,16 +22,32 @@ g1, g2 = b.container("t1"), b.container("t2")
 p1, p2 = b.container("u1", gated=False), b.container("u2", gated=False)
 b.referee_start()
 rows = []
+SOLO_RUNS = 3
+
+
+def spread(xs):
+    """How far apart the runs alone are among themselves, in percent."""
+    return (max(xs) / min(xs) - 1) * 100
+
+
+def outside(x, alone):
+    """How far (percent) a measurement lies outside the range the runs alone span; 0 when inside."""
+    return max(0.0, x / max(alone) - 1, 1 - x / min(alone)) * 100
+
+
 for kind in KINDS:
     solo = b.calib[kind]
-    one = b.add(f"s{kind}", kind, g1, seconds=4.0)                       # alone, in a managed container
-    b.run(jobs=[one])
+    ones = []
+    for i in range(SOLO_RUNS):                    # alone, in a managed container; a few times, to see how much
+        ones.append(b.add(f"s{kind}{i or ''}", kind, g1, seconds=4.0))   # this machine varies from run to run by itself
+        b.run(jobs=[ones[-1]])
+    one = ones[0]
     a = [b.add(f"g{kind}{i}", kind, c, seconds=4.0) for i, c in enumerate((g1, g2))]   # two at once, managed: they queue
     b.run(jobs=a)
     u = [b.add(f"n{kind}{i}", kind, c, seconds=4.0) for i, c in enumerate((p1, p2))]   # two at once, unmanaged: they collide
     b.run(jobs=u)
-    b.check_results([one] + a + u)
-    if not all(j.result for j in [one] + a + u):
+    b.check_results(ones + a + u)
+    if not all(j.result for j in ones + a + u):
         continue
     alone = one.result
     gate = [j.result["iter_ms"] for j in a]
@@ -41,14 +59,17 @@ for kind in KINDS:
            "gate_loop": [j.result["loop_s"] for j in a], "free_loop": [j.result["loop_s"] for j in u],
            "gate_first_use": [j.result["first_use_s"] for j in a], "iters": one.iters}
     rows.append(row)
-    dg = max(abs(x / row["solo_p50"] - 1) for x in row["gate_p50"]) * 100
+    row["solo_runs_p50"] = [j.result["iter_ms"]["p50"] for j in ones]
+    dg = max(outside(x, row["solo_runs_p50"]) for x in row["gate_p50"])
     # the very first step includes a warm-up that varies from run to run (0.15 - 0.35 s for PyTorch),
     # so total times are compared without it
     steady = lambda r: r["loop_s"] - r["iter_ms"]["max"] / 1000
     row["solo_steady"] = round(steady(alone), 4)
+    row["solo_runs_steady"] = [round(steady(j.result), 4) for j in ones]
     row["gate_steady"] = [round(steady(j.result), 4) for j in a]
     row["free_steady"] = [round(steady(j.result), 4) for j in u]
-    dl = max(abs(x / row["solo_steady"] - 1) for x in row["gate_steady"]) * 100
+    dl = max(outside(x, row["solo_runs_steady"]) for x in row["gate_steady"])
+    row["solo_spread_pct"] = round(spread(row["solo_runs_steady"]), 2)
     row["free_ratio"] = None
     df = max(x / row["solo_p50"] - 1 for x in row["free_p50"]) * 100
     lf = max(steady(j.result) for j in u) / steady(alone)
@@ -56,9 +77,11 @@ for kind in KINDS:
     print(f"    {KINDS[kind]:<14} 独占 {row['solo_p50']:.4f} ms / {row['solo_loop']:.2f} s | 有门卫 {row['gate_p50']} {row['gate_loop']} | "
           f"没门卫 {row['free_p50']} (慢 {df:.0f}%，总时间 {lf:.2f} 倍)")
     b.check(f"{KINDS[kind]}：有门卫时两个任务每步耗时和独占时一样", dg < 5,
-            f"独占 {row['solo_p50']:.4f} ms，两个任务 {row['gate_p50']}，最多差 {dg:.1f}%")
+            f"独占 {SOLO_RUNS} 次 {row['solo_runs_p50']} ms（自己相差 {spread(row['solo_runs_p50']):.1f}%），两个任务 {row['gate_p50']}，"
+            f"超出独占的范围最多 {dg:.1f}%")
     b.check(f"{KINDS[kind]}：有门卫时两个任务各自的总计算时间和独占时一样（不算第一步的热身）", dl < 3,
-            f"独占 {row['solo_steady']:.3f} 秒，两个任务 {row['gate_steady']}，最多差 {dl:.1f}%")
+            f"独占 {SOLO_RUNS} 次 {row['solo_runs_steady']} 秒（自己相差 {row['solo_spread_pct']:.1f}%），两个任务 {row['gate_steady']}，"
+            f"超出独占的范围最多 {dl:.1f}%")
     sp = [b.span(j) for j in u]
     b.check(f"{KINDS[kind]}：没门卫的对照组里两个任务确实撞在了一起（对照有效）", max(s[0] for s in sp) < min(s[1] for s in sp),
             f"每步慢了 {df:.0f}%，总计算时间是独占时的 {lf:.2f} 倍")

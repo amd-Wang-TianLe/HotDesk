@@ -19,10 +19,10 @@ processes in the container, changed files and program output are identical. The 
 ## Known limits
 
 - AMD GPUs (amdgpu + KFD) only. Other devices need a device description, see [Other devices](devices.md).
-- Not supported: `--privileged` containers, Kubernetes (not done), programs that compute through
-  the graphics interfaces (Vulkan / OpenGL). A command started with `docker exec --privileged`
-  gets no filter and so walks around the gate; a card it uses counts as "in use by somebody
-  outside".
+- Not supported: `--privileged` containers (Docker gives a privileged container no filter, so
+  HotDesk does not see it; a card it uses counts as "in use by somebody outside"), Kubernetes
+  (not done), programs that compute through the graphics interfaces (Vulkan / OpenGL).
+  `docker exec --privileged` into a managed container is fine: such a command queues like any other.
 - Not tested: rootless Docker; machines whose cards are split into compute partitions (CPX) -
   there the "wait until the memory is back" step is skipped automatically.
 - A program that puts data on a card first and compiles afterwards holds the card while it
@@ -37,5 +37,14 @@ processes in the container, changed files and program output are identical. The 
   force), GPU calls in managed containers fail until it runs again; see [Running, stopping and upgrading](operations.md).
 - If the daemon is killed with `kill -9` while it holds a job, that job stays held until a daemon
   runs again (which releases it at once).
+- A program started during the two or three seconds in which the viewer is being restarted sees
+  the cards in physical order: it is not steered to a free card and queues for the card number
+  its code names; queries made in that moment show other users' load.
+- A program that is initialising its GPU runtime (reading the card list, about 0.1 s) at the
+  very moment the viewer crashes or is killed with `kill -9` fails with "no GPU found"; run it
+  again. Ending the viewer normally (an upgrade) does not have this problem.
+- A job that crashed, whose crash dump is still being written and which holds more than 10 % of
+  the card's memory: whoever waits for that card waits until the dump is written (possibly
+  minutes).
 - The profile equals `seccomp=unconfined` plus five notify rules. For a container that used
   Docker's default profile this is a loosening.

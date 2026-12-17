@@ -25,10 +25,10 @@ import json
 import os
 import select
 import socket
-import struct
 import time
 
 from . import listener, seccomp
+from .selfcheck import Watch
 
 MAX_MSG = 1 << 16
 
@@ -156,7 +156,9 @@ class Keeper:
                 del self.calls[(serial, nid)]
 
     def run(self) -> None:
+        watch = Watch("keeper")
         while True:
+            watch.alive()                                # (a loop that stands still prints where, see selfcheck.py)
             for fd, ev in self.poll.poll(500):
                 try:
                     if fd == self.srv.fileno():
@@ -177,7 +179,7 @@ class Keeper:
                         elif ev & (select.POLLHUP | select.POLLERR):
                             self._gone(fd)
                 except Exception:                                        # nothing may stop the keeper
-                    pass
+                    watch.caught(f"an event (descriptor {fd})")
             now = time.monotonic()
             if now - self.t_prune > 0.5:
                 self.t_prune = now

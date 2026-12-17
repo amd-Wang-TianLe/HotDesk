@@ -28,4 +28,6 @@ the moment.
 memory does not change, and its whole process tree uses less than 5 % of one CPU core - for 10
 minutes. Not lent: holders with more than 10 % of the card's memory; multi-card jobs that are
 waiting for another card. Between a holder waking up and being held, the two jobs are on the
-card together for about 0.05 s.
+card together for about 0.05 s. A job that has crashed and whose crash dump is still being
+written is lent without the 10 minutes: it will never use the card again, its process just has
+not gone yet.

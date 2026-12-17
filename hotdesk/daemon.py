@@ -22,12 +22,16 @@ from dataclasses import dataclass, field
 
 from . import pause, seccomp
 from .devices import amd_kfd as kfd
-from .jobs import Recognizer, name_of
+from . import viewfs
+from .jobs import Recognizer, dumping_core, name_of
 from .keeper import Front
 from .policy import ACTIVE, LENT, Policy
+from .selfcheck import Watch
 from .viewer import ViewClient
 from .profile import DEFAULT_SOCKET
 
+READING_MAX_S = 10.0     # a process that started its GPU runtime is taken to have read the card list after this long
+RT_HOLD_MAX_S = 15.0     # a runtime start is never kept waiting for a view longer than this
 DRAIN_SLACK = 512 << 20            # memory a card may still be short of "all given back" when it is handed on
 DRAIN_MAX_S = 60.0                 # ... or after this long at the latest
 
@@ -112,6 +116,13 @@ class Daemon:
         self.arrival = 0.0
         self.view = ViewClient(cfg.viewer_socket)
         self.viewed: set = set()                      # containers the view has been laid into
+        self.lay: dict = {}                           # container -> since when a view is to be laid into it
+        self.unlay: dict = {}                         # container -> since when its view is to be taken out (the viewer is leaving)
+        self.view_leaving = False
+        self.reading: dict = {}                       # pid -> (container, since): started its runtime, reads the card list
+        self.rt_held: dict = {}                       # container -> runtime starts waiting for its view [(fd, call, since)]
+        self.t_read = 0.0
+        self.watchdog = Watch("daemon")
         self.orders: dict = {}                        # job key -> {"order", "k", "pids", "t"}
         self.rt_pids: dict = {}                       # process that started the runtime -> its job
         self.demand: dict = {}                        # (container, command line) -> cards that job used last time
@@ -224,10 +235,7 @@ class Daemon:
             return
         nr = req & 0xFF
         if nr == kfd.NR["GET_VERSION"]:                 # the runtime is starting: it reads the card list next
-            try:
-                self.on_runtime_start(n.tid)
-            finally:
-                seccomp.let_continue(fd, n.id)
+            self.runtime_call(fd, n)
             return
         if nr == kfd.NR["DESTROY_QUEUE"]:
             seccomp.let_continue(fd, n.id)
@@ -261,6 +269,7 @@ class Daemon:
         else:
             self.stats["queue_calls"] += 1
             kind = "queue"
+        self.reading.pop(pid, None)                     # it is using a card: it has read the card list
         self.door(fd, n, pid, card, kind)
 
     # ---- which cards a job sees first --------------------------------------------------------
@@ -269,12 +278,126 @@ class Daemon:
             return
         r = self.view.call({"op": "mount", "container": container, "pid": pid})
         if r is None:
+            if self.view.timed_out:                     # a viewer that is there but does not get it done: say so, and
+                self.lay.pop(container, None)           # do not ask again (a new viewer, or a new command there, will)
+                self.event("view_failed", container=container[:12], why="the viewer did not answer in time")
             return                                      # no viewer running: cards keep their real order
         if r.get("ok"):
             self.viewed.add(container)
             self.event("view", container=container[:12], hidden=r.get("hidden", []))
         else:
             self.event("view_failed", container=container[:12], why=r.get("why"))
+
+    def want_view(self, container: str) -> None:
+        """A view belongs into this container; lay_views picks the moment."""
+        if self.cfg.view and container and container not in self.viewed and not self.view_leaving:
+            self.lay.setdefault(container, time.monotonic())
+
+    def viewer_leaves(self) -> None:
+        """The viewer was told to end (an upgrade): its views go out one by one, each at a quiet moment."""
+        self.view_leaving = True
+        self.lay.clear()
+        now = time.monotonic()
+        for c in self.viewed:
+            self.unlay.setdefault(c, now)
+        self.event("viewer_leaving", views=len(self.viewed))
+
+    def reading_in(self, container: str, now: float) -> list:
+        """Processes of the container that are reading the card list right now: they started their GPU
+        runtime and have not used a card yet."""
+        out = []
+        for pid, (c, t) in list(self.reading.items()):
+            if now - t > READING_MAX_S or not os.path.exists(f"/proc/{pid}"):
+                del self.reading[pid]
+            elif c == container:
+                out.append(pid)
+        return out
+
+    def lay_views(self, now: float) -> None:
+        """Lay the views that are due, each at a moment when no process of its container is in the
+        middle of reading the card list. A view goes in as some 170 mounts, one after another; a
+        program that reads half of the list before and half after gets a picture of the machine that
+        does not fit together, and fails. Processes that start their runtime meanwhile wait at
+        GET_VERSION (runtime_call) and are let go as soon as the view is in.
+        The same care is taken when a view is taken out because the viewer is leaving."""
+        for c in list(self.unlay):
+            if c not in self.viewed or self.view.sock is None:
+                self.unlay.pop(c, None)
+            elif not self.reading_in(c, now) or now - self.unlay[c] > READING_MAX_S:
+                self.view.call({"op": "unmount", "container": c})
+                self.viewed.discard(c)
+                self.unlay.pop(c, None)
+                self.event("view_out", container=c[:12])
+        for c in list(self.lay):
+            if c not in self.viewed and self.view.sock is not None and not self.reading_in(c, now):
+                pid = next((i["pid"] for _s, i in sorted(self.front.info.items()) if i.get("container") == c
+                            and os.path.exists(f"/proc/{i.get('pid', 0)}/ns/mnt")), None)
+                if pid is not None:
+                    self.ensure_view(c, pid)
+                if pid is None or c in self.viewed or self.view.sock is not None:
+                    self.lay.pop(c, None)               # laid, or the container is gone, or laying failed: do not try again
+            elif c in self.viewed:
+                self.lay.pop(c, None)
+        for c, held in list(self.rt_held.items()):
+            if (c not in self.lay and c not in self.unlay) or self.view.sock is None or now - held[0][2] > RT_HOLD_MAX_S:
+                del self.rt_held[c]                     # what they waited for is done (or is not coming, or takes too long)
+                self.event("runtime_start_waited", container=c[:12], calls=len(held), waited=round(now - held[0][2], 3),
+                           view=c in self.viewed)
+                for fd, n, _t in held:
+                    self.runtime_go(fd, n)
+
+    def runtime_call(self, fd: int, n: seccomp.Notif) -> None:
+        """A process starts its GPU runtime (GET_VERSION): next it reads the card list."""
+        c = ""
+        if self.cfg.view:
+            job = self.job_of(self.recog.r.tgid(n.tid))
+            c = job.container if job is not None else ""
+        if c and (c in self.lay or c in self.unlay) and self.view.sock is not None:
+            self.rt_held.setdefault(c, []).append((fd, n, time.monotonic()))   # its view is about to change: wait for that
+            return
+        self.runtime_go(fd, n, c)
+
+    def runtime_go(self, fd: int, n: seccomp.Notif, container: str | None = None) -> None:
+        if not seccomp.still_valid(fd, n.id):
+            return                                      # the caller has gone meanwhile (or was interrupted and asked again)
+        try:
+            pid = self.recog.r.tgid(n.tid)
+            if container is None:
+                job = self.job_of(pid)
+                container = job.container if job is not None else ""
+            if container:
+                self.reading[pid] = (container, time.monotonic())
+                if len(self.reading) > 20000:
+                    self.reading.clear()
+            self.on_runtime_start(n.tid)
+        except Exception as e:                          # our bug must not hang a program
+            self.stats["errors"] += 1
+            self.event("error", where="runtime_go", what=repr(e))
+            self.watchdog.caught("a runtime start")
+        finally:
+            seccomp.let_continue(fd, n.id)
+
+    def detach_views(self) -> None:
+        """The viewer has died. Its views now answer every read with an error, so a program starting
+        its GPU runtime would find no cards. Take the dead views out: the containers see the kernel's
+        own files (real card order, real status) until a new viewer lays the views again. Views that
+        are being served (a new viewer was quicker than us) are left alone."""
+        done, n = set(), 0
+        for serial in sorted(self.front.info):
+            i = self.front.info[serial]
+            c = i.get("container", "")
+            if c and c not in done and os.path.exists(f"/proc/{i.get('pid', 0)}/ns/mnt"):
+                done.add(c)
+                try:
+                    n += viewfs.detach(i["pid"])
+                except OSError:
+                    pass
+        self.viewed.clear()
+        self.lay.clear()                                # (a new viewer will be told to lay them again)
+        self.unlay.clear()
+        self.view_leaving = False
+        self.event("view_detached", containers=len(done), mounts=n)
+        self.lay_views(time.monotonic())                # nobody waits for a view that is not coming
 
     def pick_order(self, key: tuple) -> list:
         """Positions of the cards in the order this job should see them: free first, then cards other
@@ -319,7 +442,11 @@ class Daemon:
             o = self.orders[job.key] = {"order": self.pick_order(job.key), "k": k, "pids": set(), "t": time.monotonic()}
             self.event("order", job=job.key, order=o["order"], expects_cards=k, how=how)
         r = self.view.call({"op": "order", "pid": pid, "order": o["order"], "container": job.container})
-        if r is None or not r.get("mounted", True):
+        if r is None:
+            return
+        if not r.get("mounted", True):                  # the viewer has no view there (it is a new one)
+            self.viewed.discard(job.container)
+            self.want_view(job.container)
             return
         self.viewed.add(job.container)
         o["pids"].add(pid)
@@ -334,14 +461,14 @@ class Daemon:
             self.view.fresh = False
             self.view.call({"op": "config", "harness": list(self.cfg.harness)})
             self.cards_sent = None
-            self.viewed.clear()
-            done = set()                                # a new viewer: lay the views again (it clears what a dead one left)
+            self.view_leaving = False
+            self.unlay.clear()
+            r = self.view.call({"op": "views"}) or {}   # what it serves already: everything if only we are new,
+            self.viewed = set(r.get("containers", []))  # nothing if it is new (then the views are laid again)
             for serial in sorted(self.front.info):
                 i = self.front.info[serial]
-                c = i.get("container", "")
-                if c and c not in done and os.path.exists(f"/proc/{i.get('pid', 0)}/ns/mnt"):
-                    done.add(c)
-                    self.ensure_view(c, i["pid"])
+                if os.path.exists(f"/proc/{i.get('pid', 0)}/ns/mnt"):
+                    self.want_view(i.get("container", ""))
         on = {str(g): sorted({self.jobagent.get(k, "?") for k in pres}) for g, pres in self.policy.present.items() if pres}
         pids = {str(p): self.jobagent.get(k, "?") for p, k in self.rt_pids.items()}
         pids.update({str(p): self.jobagent.get(m.key, "?") for p, m in self.members.items()})
@@ -541,8 +668,23 @@ class Daemon:
             if not m.cards and not any(p.pid == pid for p in self.parked.values()):
                 del self.members[pid]                    # still watched: its exit releases its card order
         ext, ext_pids = set(), {}
+        gated = None
         for pid, on in holders.items():
             if pid in self.members or pid in self.recent_dead:
+                continue
+            if gated is None:
+                gated = self.front.containers()
+            job = self.job_of(pid) if gated else None
+            if job is not None and job.container in gated:
+                # A process of a managed container that is on a card without having come through this
+                # HotDesk (it was there before we started and its container has only now shown up):
+                # that is its job's card, not "somebody outside".
+                for c in on:
+                    if c in self.index_of:
+                        self.policy.adopt(job.key, pid, c, now, job.label)
+                        self.admit(job.key, pid, c, now)
+                        self.members[pid].cards[c]["seen"] = True
+                        self.event("adopted", job=job.key, pid=pid, card=c)
                 continue
             for c in on:
                 if c in self.index_of:
@@ -671,8 +813,8 @@ class Daemon:
             return False
         if j.parked:                                    # it is waiting for another card: about to run, not idle
             return False
-        if now - a["last"] < (self.quiet_s if after is None else after):
-            return False
+        if not a.get("dumping") and now - a["last"] < (self.quiet_s if after is None else after):
+            return False                                # (a job writing its core dump will never use the card again)
         total = self.vram_total.get(card, 0)
         return bool(total) and (a["vram"] or 0) <= total * self.cfg.lend_max_mem_pct / 100
 
@@ -693,6 +835,9 @@ class Daemon:
                 elif slow:
                     busy = self.on_card_now(key, card, p, unknown_is_busy=True)
                     a = self.act[(key, card)]
+                    if not a.get("dumping") and p.pids and all(dumping_core(q) for q in p.pids):
+                        a["dumping"] = True             # crashed; the system is writing its core dump (can take minutes)
+                        self.event("core_dump", job=key, card=card, holds_mb=(a["vram"] or 0) >> 20)
                     if with_cpu:
                         cpu = self.job_cpu(key, p.pids)
                         if a["cpu"] is not None and (cpu < a["cpu"] or cpu - a["cpu"] > self.cfg.idle_cpu_pct / 100 * (now - a["t_cpu"])):
@@ -714,11 +859,11 @@ class Daemon:
         for j in list(self.policy.jobs.values()):
             for r in list(j.parked.values()):
                 for k in self.policy.blockers(j.key, r.card):
+                    a = self.act.get((k, r.card)) or {}
                     if self.may_be_lent(k, r.card, now, self.cfg.idle_lend_s) and \
-                            all(pause.supported(q) for q in self.policy.present[r.card][k].pids):
-                        a = self.act[(k, r.card)]
-                        self.event("lend", job=k, card=r.card, to=self._name(j.key), idle_s=round(now - a["last"], 1),
-                                   holds_mb=(a["vram"] or 0) >> 20)
+                            (a.get("dumping") or all(pause.supported(q) for q in self.policy.present[r.card][k].pids)):
+                        self.event("lend", job=k, card=r.card, to=self._name(j.key), idle_s=round(max(0.0, now - a["last"]), 1),
+                                   holds_mb=(a["vram"] or 0) >> 20, why="core dump" if a.get("dumping") else "idle")
                         self.policy.set_state(k, r.card, LENT)
 
     def on_wake(self, key: tuple, card: int, p, now: float) -> None:
@@ -821,10 +966,13 @@ class Daemon:
 
     def _safe_call(self, m: dict) -> None:
         try:
+            if self.cfg.view and self.view.peer_gone():   # before anybody is let on: a dead view answers every
+                self.detach_views()                       # read with an error, and what we let go reads next
             self.on_call(m["fd"], m["n"], m.get("t", 0.0) if m.get("replay") else 0.0)
         except Exception as e:                          # our bug must not hang a program
             self.stats["errors"] += 1
             self.event("error", where="on_call", what=repr(e))
+            self.watchdog.caught("a call")
             seccomp.let_continue(m["fd"], m["n"].id)
 
     def on_front(self) -> None:
@@ -837,7 +985,8 @@ class Daemon:
                     self._safe_call(m)
             elif ev == "filter":
                 self.event("container_process", container=m.get("container", "")[:12], pid=m.get("pid"))
-                self.ensure_view(m.get("container", ""), m.get("pid", 0))
+                self.want_view(m.get("container", ""))
+                self.lay_views(time.monotonic())        # (at once if nobody there is reading the card list)
             elif ev == "ready":
                 if self.keeper_was_lost:                # a new keeper: give it the descriptors it does not have
                     self.keeper_was_lost = False
@@ -858,6 +1007,9 @@ class Daemon:
 
     def loop(self) -> None:
         while True:
+            self.watchdog.alive()                       # (a loop that stands still prints where, see selfcheck.py)
+            if self.cfg.view and self.view.peer_gone():
+                self.detach_views()
             for fd, ev in self.poll.poll(20):
                 try:
                     if fd == self.front.fileno():
@@ -875,6 +1027,7 @@ class Daemon:
                 except Exception as e:
                     self.stats["errors"] += 1
                     self.event("error", where="loop", what=repr(e))
+                    self.watchdog.caught("the main loop")
             now = time.monotonic()
             if self.front.sock is None and now - self.t_keeper >= 0.3:
                 self.t_keeper = now
@@ -892,12 +1045,23 @@ class Daemon:
             except Exception as e:
                 self.stats["errors"] += 1
                 self.event("error", where="watch", what=repr(e))
+                self.watchdog.caught("watching the holders")
             self.hand_out(now)
-            if self.cfg.view and now - self.t_ping >= 2.0:  # notice a viewer that went away (and its replacement)
+            if self.cfg.view and self.view.peer_gone():
+                self.detach_views()
+            if self.cfg.view and now - self.t_ping >= 0.5:  # find its replacement; hear that it is about to leave
                 self.t_ping = now
-                self.view.call({"op": "ping"})
+                r = self.view.call({"op": "ping"})
+                if r and r.get("leaving") and not self.view_leaving:
+                    self.viewer_leaves()
             if self.cfg.view and (self.cards_dirty or self.view.fresh):
                 self.push_cards()
+            if self.lay or self.unlay or self.rt_held:
+                self.lay_views(time.monotonic())
+            if self.reading and now - self.t_read >= 5.0:    # (forget who was reading the card list a while ago)
+                self.t_read = now
+                for pid in [p for p, (_c, t) in self.reading.items() if now - t > READING_MAX_S]:
+                    del self.reading[pid]
             if now - self.t_status >= 0.5:
                 self.t_status = now
                 self.write_status(now)

@@ -45,6 +45,18 @@ def inside(pattern):
     return [int(x) for x in sh(["pgrep", "-f", f"[-]m hotdesk {pattern}"]).stdout.split()]
 
 
+def dumping(label):
+    """Host pids of a job's processes that have crashed and whose crash dump the system is still writing."""
+    out = []
+    for pid in sh(["pgrep", "-f", "--", f"--label {label}( |$)"]).stdout.split():
+        try:
+            if "CoreDumping:\t1" in open(f"/proc/{pid}/status").read():
+                out.append(int(pid))
+        except OSError:
+            pass
+    return out
+
+
 c1, c2 = b.container("d1"), b.container("d2")
 b.referee_start()
 
@@ -147,12 +159,20 @@ b.at(4.0)
 t = time.time()
 rm = sh(["docker", "stop", "-t", "30", NAME], timeout=90)
 t_stop = time.time() - t
-b.wait(h, 120)
+# The job fails at its next call to the driver. On a machine that writes crash dumps it may then
+# take minutes to go (the dump is written first); that is not a hang, and the scenario goes on.
+end = time.time() + 30
+while E0.rc is None and time.time() < end and not dumping("E0"):
+    time.sleep(0.2)
+dump = dumping("E0") if E0.rc is None else []
+if not dump:
+    b.wait(h, 120)
 log = sh(["docker", "logs", "--tail", "12", NAME])
 warned = "stop those containers first" in (log.stdout + log.stderr)
 b.check("E. 还有归它管的容器在跑就把 HotDesk 停掉：它在日志里说明后果；这时正在算的任务不会卡死",
-        rm.returncode == 0 and warned and E0.rc != -999, f"停止用了 {t_stop:.1f} 秒；当时正在算的任务退出码 {E0.rc}"
-        + ("（结果正确）" if E0.rc == 0 and E0.checksum == b.reference(E0.n, E0.iters) else "（出错：它下一次申请显存的调用失败了）"))
+        rm.returncode == 0 and warned and (bool(dump) or E0.rc != -999), f"停止用了 {t_stop:.1f} 秒；当时正在算的任务"
+        + ("出错崩溃了，系统在给它写崩溃转储（要几分钟，写完之前进程还在）" if dump else f"退出码 {E0.rc}"
+           + ("（结果正确）" if E0.rc == 0 and E0.checksum == b.reference(E0.n, E0.iters) else "（出错：它下一次申请显存的调用失败了）")))
 pid3 = sh(["docker", "inspect", "-f", "{{.State.Pid}}", c3]).stdout.strip()
 left = sh(["sudo", "-n", "grep", "-c", "hotdesk", f"/proc/{pid3}/mountinfo"]).stdout.strip()
 b.check("E. 停掉时它把放进各容器的那层视图收走了", left == "0", f"容器里剩余的挂载点 {left} 个")
@@ -163,17 +183,28 @@ plain = b.container("d4", gated=False)
 E2 = b.add("E2", "hip", plain, seconds=2.0)
 b.run(jobs=[E2], timeout=60)
 b.check("E. 没用那个启动参数的容器从头到尾不受影响", E2.rc == 0 and E2.checksum == b.reference(E2.n, E2.iters))
+t_back = time.time()
 r = sh(["docker", "start", NAME])
 up = b.wait_for(lambda: sh(["docker", "exec", c3, "true"]).returncode == 0, 30)
+still = dumping("E0")                                  # the crashed job from before the stop: still there, still on card 0?
 E3 = b.add("E3", "hip", c3, seconds=2.0)
 E4 = b.add("E4", "py", c1, seconds=2.0, at=0.3)
 b.run(jobs=[E3, E4], timeout=60)
 b.check_results([E3, E4])
 serial(b, [E3, E4], "E. 把 HotDesk 再起来：这些容器不用重启，新的 docker exec 又能用卡，仍然排队")
-b.notes["stopped_job"] = {"rc": E0.rc, "stderr": (E0.err or "").strip()[-200:]}
+ev = [e for e in b.events_list() if e["t"] > t_back]
+back = [e for e in ev if e["ev"] == "adopted"]
+lent = [e for e in ev if e["ev"] == "lend" and e.get("why") == "core dump"]
+b.check("E. 停之前就在卡上、到现在还没退出的进程，不会把卡一直占住", not still or (bool(back) and bool(lent) and bool(E3.result)),
+        (f"那个崩溃的任务还在写转储（进程 {still}）：HotDesk 再起来后把它认回原来的任务，它那张卡马上借给了新来的任务"
+         f"（新任务第一次用卡花了 {E3.result['first_use_s']:.2f} 秒）" if still and E3.result else
+         "还在写转储的进程没有被认回，或者卡没有借出" if still else "这次没有这样的进程：那个任务在 HotDesk 再起来之前已经退出"))
+b.notes["stopped_job"] = {"rc": E0.rc, "stderr": (E0.err or "").strip()[-200:], "dumping_at_restart": bool(still)}
 b.notes["status_note"] = next((x.strip() for x in st.splitlines() if x.startswith("note:")), "")
 b.cleanup()                                           # managed containers first, then HotDesk itself
 sh(["docker", "stop", "-t", "30", NAME])
+r = sh(["docker", "logs", NAME])
+b.note_logs(r.stdout + r.stderr)                      # (what its three processes said about themselves)
 sh(["docker", "rm", NAME])
 
 
@@ -208,6 +239,7 @@ b.cleanup()
 sh(["sudo", "-n", "kill", "-INT", "--", f"-{up_proc.pid}"])   # what Ctrl-C does: the whole foreground group gets SIGINT
 ended = gone()
 b.check("G. 按 Ctrl-C：三个进程和看护它们的进程都退出，不留东西", ended, "" if ended else sh(["pgrep", "-af", "[-]m hotdesk"]).stdout[-200:])
+b.note_logs(open(os.path.join(b.dir, "host-up.out"), errors="replace").read())
 
 # H. the example systemd unit, installed for the duration of the test only (under /run, nothing permanent)
 UNIT = "hotdesk-selftest.service"
@@ -234,6 +266,7 @@ if os.environ.get("HD_TEST_SYSTEMD", "1") == "1" and sh(["systemctl", "--version
     ended = gone()
     b.check("H. 其中一个进程被杀会被拉起；systemctl stop 之后全部退出", back and r.returncode == 0 and ended,
             f"停止用了 {time.time() - t:.1f} 秒，状态 {sh(['systemctl', 'is-active', UNIT]).stdout.strip()}")
+    b.note_logs(sh(["sudo", "-n", "journalctl", "-u", UNIT, "--no-pager", "-n", "400", "--since", "-10min"]).stdout)
     sh(["sudo", "-n", "rm", "-f", f"/run/systemd/system/{UNIT}", "/run/hotdesk-src"])
     sh(["sudo", "-n", "systemctl", "daemon-reload"])
     sh(["sudo", "-n", "systemctl", "reset-failed", UNIT])

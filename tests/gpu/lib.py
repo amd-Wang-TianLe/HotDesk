@@ -13,9 +13,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
-import signal
 import subprocess
-import sys
 import threading
 import time
 
@@ -98,6 +96,11 @@ class Bench:
         self.notes: dict = {}
         self._ref_cache = self._load(os.path.join(RUN, "reference.json"), {})
         self.calib = self._load(os.path.join(RUN, "calib.json"), {})
+        # what the three HotDesk processes print about themselves goes to these files; only what is
+        # added during this scenario counts (see self_reports)
+        self._outs = {p: (os.path.getsize(p) if os.path.exists(p) else 0)
+                      for p in (os.path.join(RUN, "keeper.out"), os.path.join(RUN, "viewer.out"), os.path.join(self.dir, "daemon.out"))}
+        self._more_logs = ""
         print(f"===== {name}: {title}", flush=True)
 
     @staticmethod
@@ -234,7 +237,7 @@ class Bench:
     # ---- jobs ------------------------------------------------------------------------------
     def add(self, label: str, kind: str, container: str, seconds: float = 4.0, at: float = 0.0, device: int = 0,
             iters: int | None = None, extra: list | None = None, env: dict | None = None, argv: list | None = None,
-            cwd: str = "") -> Job:
+            cwd: str = "", exec_opts: tuple = ()) -> Job:
         iters = iters if iters is not None else self.iters_for(kind, seconds)
         if argv is None:
             argv, e = program(kind, label, iters, device, N, extra)
@@ -242,7 +245,7 @@ class Bench:
             e = {}
         e.update(env or {})
         j = Job(label, kind, container, argv, e, at, N, iters)
-        j.cwd = cwd
+        j.cwd, j.exec_opts = cwd, tuple(exec_opts)       # exec_opts: extra options of "docker exec" for this command
         self.jobs.append(j)
         return j
 
@@ -287,7 +290,7 @@ class Bench:
         delay = t_base + j.at - time.time()
         if delay > 0:
             time.sleep(delay)
-        cmd = ["docker", "exec"]
+        cmd = ["docker", "exec"] + list(getattr(j, "exec_opts", ()))
         if getattr(j, "cwd", ""):
             cmd += ["-w", j.cwd]
         for k, v in j.env.items():
@@ -468,12 +471,15 @@ class Bench:
             self.check(f"{j.label}（{KINDS.get(j.kind, j.kind)}）结果和参考值一致", j.rc == 0 and j.checksum == want,
                        f"exit {j.rc}, got {j.checksum}, want {want}" + (f", stderr: {j.err.strip()[-200:]}" if j.rc else ""))
 
-    def check_exclusive(self, allow_teardown_s: float = 0.15, expect_overlap: tuple = ()) -> None:
-        """From the driver's own records: no two different jobs computing on one card at the same time."""
+    def check_exclusive(self, allow_teardown_s: float = 0.15, expect_overlap: tuple = (), lingering: tuple = ()) -> None:
+        """From the driver's own records: no two different jobs computing on one card at the same time.
+
+        lingering: jobs that crashed and whose process takes a while to go (the system writes a core
+        dump): their queues stay on the card meanwhile, which is fine as long as they do not compute."""
         ref = self.referee
         bad = [o for o in ref.get("overlaps", []) if o["both_computing"] > 0 and tuple(sorted(o["jobs"])) not in expect_overlap]
         long_ = [o for o in ref.get("overlaps", []) if o["both_computing"] == 0 and o["seconds"] > allow_teardown_s
-                 and tuple(sorted(o["jobs"])) not in expect_overlap]
+                 and tuple(sorted(o["jobs"])) not in expect_overlap and not set(o["jobs"]) & set(lingering)]
         self.check("检查程序（只读驱动的记录）：没有两个任务同时在一张卡上算", not bad,
                    f"{ref.get('samples', 0)} 次采样" + ("；" + "; ".join(f"卡 {o['card']} 上 {o['jobs']} 同时在算 {o['both_computing']} 个采样点" for o in bad) if bad else ""))
         self.check("检查程序：两个任务的队列没有长时间同时挂在一张卡上", not long_,
@@ -490,7 +496,28 @@ class Bench:
             return None
         return (r["t_loop0"], r["t_loop0"] + r["loop_s"])
 
+    def note_logs(self, text: str) -> None:
+        """Output of HotDesk processes that were not started by the bench (as a container, a service ...)."""
+        self._more_logs += text + "\n"
+
+    def self_reports(self) -> list:
+        """What the HotDesk processes said about themselves during this scenario: an exception one of
+        their loops survived, or a loop that stood still for seconds (hotdesk/selfcheck.py)."""
+        text = self._more_logs
+        for path, pos in self._outs.items():
+            try:
+                with open(path, errors="replace") as f:
+                    f.seek(pos)
+                    text += f.read() + "\n"
+            except OSError:
+                pass
+        lines = text.splitlines()
+        return [" | ".join(x.strip() for x in lines[i:i + 4])[:300] for i, x in enumerate(lines)
+                if "survived an exception" in x or x.startswith("Timeout (")]
+
     def finish(self, **summary) -> int:
+        rep = self.self_reports()
+        self.check("HotDesk 的三个进程自己没有报告过被忽略的异常，也没有卡住过", not rep, f"{len(rep)} 条：" + " ‖ ".join(rep[:2]) if rep else "")
         ok = all(c["ok"] for c in self.checks)
         out = {"name": self.name, "title": self.title, "ok": ok, "checks": self.checks, "t0": self.t0, "t1": time.time(),
                "summary": summary, "notes": self.notes,

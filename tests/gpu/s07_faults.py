@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Scenario "things going wrong": jobs killed or crashing while waiting or while on the card,
 a container removed under its jobs, the gatekeeper's deciding half restarted while jobs wait,
-and a container HotDesk does not manage using a card.
+a container HotDesk does not manage using a card, and a command entering with
+`docker exec --privileged`.
 """
 import os
 import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from lib import KINDS, PREFIX, Bench, same_speed, serial, sh  # noqa: E402
+from lib import Bench, serial, sh  # noqa: E402
 
 b = Bench("s07_faults", "异常：任务被杀或崩溃、容器被删、门卫重启、有外人在用卡")
 b.gate_start("--no-spread")          # about queueing on one card: keep the cards' real numbers
@@ -29,14 +30,14 @@ def started_after(j, t, slack=1.5):
 H = b.add("H", "hip", f1, seconds=5.0)
 W1 = b.add("W1", "py", f2, seconds=2.0, at=0.5)          # will be killed while waiting
 W2 = b.add("W2", "asm", f1, seconds=2.0, at=1.0)
-W5 = b.add("W5", "pyc", f2, seconds=2.0, at=1.2)         # compiles first, then queues behind W2
+WP = b.add("WP", "pyc", f2, seconds=2.0, at=1.2)         # compiles first, then queues behind W2
 h = b.start()
 b.at(3.0)
 b.kill_in(f2, "W1")
 b.wait(h)
-b.check_results([H, W2, W5])
-b.check("A. 再后面那个“先编译后跑”的任务也照常排到", bool(W5.result) and bool(W2.result) and started_after(W5, W2.result["t_loop0"] + W2.result["loop_s"]),
-        f"前一个任务算完后 {W5.result['t_loop0'] - W2.result['t_loop0'] - W2.result['loop_s']:.2f} 秒开始" if W5.result and W2.result else "")
+b.check_results([H, W2, WP])
+b.check("A. 再后面那个“先编译后跑”的任务也照常排到", bool(WP.result) and bool(W2.result) and started_after(WP, W2.result["t_loop0"] + W2.result["loop_s"]),
+        f"前一个任务算完后 {WP.result['t_loop0'] - W2.result['t_loop0'] - W2.result['loop_s']:.2f} 秒开始" if WP.result and W2.result else "")
 b.check("A. 在门口等的任务被杀：它自己退出（没有卡住）", W1.rc not in (0, None, -999) and W1.t_exit - W1.t_launch < 4.5,
         f"exit {W1.rc}，活了 {W1.t_exit - W1.t_launch:.1f} 秒")
 b.check("A. 排在它后面的任务照常接上，没有被它留下的位置挡住", started_after(W2, H.result["t_loop0"] + H.result["loop_s"]) if H.result else False,
@@ -56,13 +57,19 @@ b.check("B. 占着卡的任务被杀：等的任务马上接上", started_after(
 
 # C. a job that crashes by itself while on the card (segmentation fault after 2 s)
 crash = "import ctypes, time, torch; x = torch.zeros(1 << 20, device='cuda:0'); torch.cuda.synchronize(); time.sleep(2); ctypes.string_at(0)"
-CR = b.add("CR", "py", f1, iters=0, argv=["python3", "-c", crash + "  # --label CR "])
+CR = b.add("CR", "py", f1, iters=0, argv=["python3", "-c", crash, "--label", "CR"])
 W4 = b.add("W4", "bin", f2, seconds=2.0, at=3.0)         # arrives when the crashing job is already on the card
 h = b.start()
 b.wait(h)
 b.check_results([W4])
-b.check("C. 占着卡的任务自己崩溃（段错误）：卡还回来，等的任务接上", CR.rc not in (0, None) and started_after(W4, CR.t_exit, 2.0),
-        f"崩溃的任务 exit {CR.rc}；之后 {W4.result['t_loop0'] - CR.t_exit:.2f} 秒下一个开始算" if W4.result and CR.t_exit else "")
+# On a machine that writes crash dumps, the crashed process takes a while to go (minutes for a process this
+# size). It will never use the card again, so the waiting job is let on at once instead of after the dump.
+dump = [e for e in b.events_list() if e["ev"] == "core_dump"]
+t_crash = dump[0]["t"] if dump else CR.t_exit
+b.check("C. 占着卡的任务自己崩溃（段错误）：等的任务很快接上，不用等系统给它写完崩溃转储",
+        CR.rc not in (0, None) and bool(W4.result) and W4.result["t_loop0"] - t_crash < 6.0 and W4.rc == 0,
+        (f"崩溃的任务 exit {CR.rc}；" + (f"系统给它写转储，它过了 {CR.t_exit - t_crash:.0f} 秒才真正退出；" if dump else "这台机器不写转储，它立刻退出；")
+         + f"等的任务在崩溃被发现后 {W4.result['t_loop0'] - t_crash:.2f} 秒开始算") if W4.result and CR.t_exit else "")
 
 # D. the whole container is removed while one of its jobs is on the card and another waits
 f3 = b.container("f3")
@@ -117,8 +124,16 @@ b.check("F. 不归门卫管的容器在用第 0 张卡：要用这张卡的任�
         G0.result["t_loop0"] > OUT.result["t_loop0"] + OUT.result["loop_s"] - 0.05,
         f"第一次用卡花了 {G0.result['first_use_s']:.2f} 秒" if G0.result else "")
 b.check("F. 用别的卡的任务不受影响", bool(G1.result) and G1.result["first_use_s"] < 2.0, f"{G1.result['first_use_s']:.2f} 秒" if G1.result else "")
+
+# G. a command that comes into a managed container with `docker exec --privileged`: more rights, same gate
+H5 = b.add("H5", "hip", f1, seconds=4.0)
+PV = b.add("PV", "py", f2, seconds=2.0, at=0.5, exec_opts=("--privileged",))
+h = b.start()
+b.wait(h)
+b.check_results([H5, PV])
+serial(b, [H5, PV], "G. 用 docker exec --privileged 进容器的命令照样在门口排队")
 b.referee_stop()
-b.check_exclusive()
+b.check_exclusive(lingering=("CR",))               # the crashed job may linger while its core dump is written
 errs = ev("error")
 b.check("整个过程门卫自己没有报过内部错误", not errs, str(errs[:2]) if errs else "")
 b.cleanup()

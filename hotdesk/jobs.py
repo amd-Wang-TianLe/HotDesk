@@ -112,6 +112,19 @@ class ProcReader:
         return tid
 
 
+def dumping_core(pid: int, proc: str = "/proc") -> bool:
+    """The process has crashed and the system is still writing its core dump. It will never run
+    again, but until the dump is written it has not gone either (and keeps what it holds)."""
+    try:
+        with open(f"{proc}/{pid}/status") as f:
+            for line in f:
+                if line.startswith("CoreDumping:"):
+                    return line.split()[1] == "1"
+    except (OSError, IndexError):
+        pass
+    return False
+
+
 def name_of(key) -> str:
     """Short text form of a job key or agent key."""
     if not isinstance(key, tuple):

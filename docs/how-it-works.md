@@ -25,7 +25,9 @@
 - **daemon** holds all policy. It may be restarted at any time: parked calls are kept by the
   keeper, and jobs already on a card are recognised from the driver's own records.
 - **viewer** lays a small read-only file system (FUSE) over the GPU directories of `/sys` in each
-  managed container. Small. If it dies, a new one lays the views again.
+  managed container. Small. If it dies, the daemon takes the dead views out and a new viewer
+  lays them again (views go in and out at a moment when no program in that container is
+  reading the card list).
 
 On the container side one start option changes:
 
