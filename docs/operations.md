@@ -107,6 +107,47 @@ last 10 min   cards with a job on them: 89 % of the time   (per card: 100 90 91 
 The example is from an 8-card machine on which 12 agents were optimizing kernels, each in its own container (a test of theirs holds one card for one to two minutes): too many for that machine - one agent in six is waiting at any time. `--json` prints the same
 numbers for a monitoring system.
 
+## How many agents fit on one machine
+
+Watch the second line of `hotdesk load`: the share of their time the agents spend waiting for a
+card. **Under 5 % there is room for more; between 5 and 10 % the machine is full; over 10 % there
+are too many.**
+
+What was measured with real coding agents that optimize GPU kernels (Claude Code sessions, each in
+its own container, 8 cards; the larger numbers of sessions were replayed from the recorded rhythm
+of the real ones and checked against real sessions at 12):
+
+| what one test of an agent needs | agents | cards taken | each agent waits |
+|---|---|---|---|
+| one card for one to two minutes | 8 | 63 % | 0 % |
+| | 10 | 78 % | 6 % |
+| | 12 | 83 % | 13-15 % |
+| | 16 | 94 % | 29 % |
+| all 8 cards, in several short stretches | 2 | 51 % | 3 % |
+| | 3 | 65 % | 8 % |
+| | 4 | 68 % | 14 % |
+| 4 cards | 3 | 35 % | 3 % |
+| | 4 | 39 % | 5 % |
+
+- **What decides the number is how much of its time one agent keeps a card.** In these sessions
+  it was 60-68 % (a test every two to three minutes, a card held for one to two minutes each
+  time), which gives about 10 agents on 8 cards. An agent that keeps a card 30 % of its time
+  leaves room for about 20.
+- **GPU utilisation as `rocm-smi` shows it is no guide.** It was 2-3 % on the machine that was
+  full: while a test holds a card it mostly loads data and compiles. A test that compiles before
+  it first touches the card holds the card for less: with 40 s less on the card after each kernel
+  change, 12 agents waited 7 % of their time instead of 15 %.
+- **"Cards taken" alone does not tell either**: with single-card jobs waiting starts when the
+  cards are taken about 75 % of the time, with jobs that need all cards already at 40 %.
+- **Do not mix job sizes on one machine if you can avoid it.** A job that needs all cards
+  takes the free ones and waits for the rest, and nobody else is let on meanwhile. Measured: six
+  single-card agents together with one agent whose tests need all 8 cards waited 25 % of their
+  time (the 8-card one 47 %), and a third of the card time went to cards that were taken but still
+  waiting for the others - the last line of `hotdesk load` prints that share. On separate
+  machines none of them would have waited.
+- Timing stays exact under sharing: the same kernel scored 2.3215-2.3255 alone and 2.3139-2.3291
+  while 12 agents shared the 8 cards.
+
 ## Upgrading
 
 Restart one process at a time, never all of it. The `daemon` may be restarted at any moment
