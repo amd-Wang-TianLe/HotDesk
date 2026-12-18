@@ -1,0 +1,11 @@
+#!/bin/sh
+# Stand-in for sudo inside the bench container (tests/gpu/in_container.sh). We are root there
+# already, so this runs the command itself: same process, same signals, same process group.
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -n|-E|-H|-k) shift ;;
+    --) shift; break ;;
+    *) break ;;
+  esac
+done
+exec "$@"

@@ -20,6 +20,24 @@ import time
 MUL, ADD, MASK = 1103515245, 12345, 0x7FFFFFFF
 
 
+def gpu_arch(default: str = "gfx942") -> str:
+    """The compile target of this machine's GPUs (gfx942, gfx950 ...), from the driver's card list.
+
+    The list gives a number per card: 90402 means gfx942, 90500 means gfx950. Reading it does not
+    use a card, so a program can compile before it comes for one."""
+    base = "/sys/class/kfd/kfd/topology/nodes"
+    try:
+        for n in sorted(os.listdir(base), key=int):
+            for line in open(f"{base}/{n}/properties"):
+                key, _, val = line.partition(" ")
+                if key == "gfx_target_version" and int(val) > 0:
+                    v = int(val)
+                    return f"gfx{v // 10000}{v // 100 % 100:x}{v % 100:x}"
+    except (OSError, ValueError):
+        pass
+    return default
+
+
 def reference_checksum(n: int, iters: int) -> int:
     """The expected checksum, computed on the CPU without touching a card.
 

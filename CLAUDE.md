@@ -32,8 +32,9 @@ bin/hotdesk       runs the command line from a checkout
 deploy/           hotdesk-container.sh (run as one container), hotdesk.service (systemd example)
 tests/unit/       no GPU needed: test_jobs, test_policy, test_looks, test_viewfs, test_selfcheck, test_load, test_order; test_pause needs
                   root + cgroup v2; test_view_detach needs root + the AMD driver's files (a real view, a real viewer)
-tests/gpu/        scenarios on real cards (s00 ... s11), lib.py = the bench, run_all.sh
-tests/progs/      five test programs doing the same work (Python, Python-then-compile, HIP, assembly, prebuilt binary)
+tests/gpu/        scenarios on real cards (s00 ... s11), lib.py = the bench, run_all.sh, in_container.sh (no sudo)
+tests/progs/      five test programs doing the same work (Python, Python-then-compile, HIP, assembly, prebuilt binary);
+                  build.sh and the Python one take the compile target from the machine's cards (gfx942, gfx950 ...)
 tests/probes/     q_all.py (asks about the cards in five ways), inspect_proc.py, early probes;
                   view_relay_race.py / view_kill_hang.py: bursts of jobs while the viewer is killed or ended
 tests/fake/       stand-ins that spawn commands the way Claude Code / Codex / Gemini CLI do
@@ -51,12 +52,16 @@ sudo python3 tests/unit/test_view_detach.py    # root + a machine with AMD GPUs
 
 # On a machine with AMD GPUs, docker and sudo (the scenarios start HotDesk and their own containers):
 export HD=$PWD RUN=<a writable directory> HD_PREFIX=<prefix for test container names>
-docker run --rm -v $HD:/hd:ro -v $RUN:/out <image> bash /hd/tests/progs/build.sh /out/build
+docker run --rm --device /dev/kfd --device /dev/dri -v $HD:/hd:ro -v $RUN:/out <image> bash /hd/tests/progs/build.sh /out/build
 mkdir -p $RUN/prebuilt && cp $RUN/build/{co_loader,lcg_prebuilt.co,rawdoor} $RUN/prebuilt/
 bash tests/gpu/run_all.sh                      # all scenarios, about 50 minutes; logs in $RUN/<scenario>.log
 bash tests/gpu/run_all.sh s04_cards s05_queries
 SOAK_S=10800 python3 tests/gpu/s09_soak.py     # the long mixed run (default 600 s)
 ```
+
+No sudo on the machine (docker only): `tests/gpu/in_container.sh start | build | unit | run | stop`
+runs the bench, HotDesk and the referee inside one privileged container; `tests/gpu/nosudo/sudo`
+stands in for sudo there. `HD_DOCKER_EXTRA` adds `docker run` options to every test container.
 
 `HD_IMAGE` selects the image (default: a ROCm + PyTorch image with `hipcc`). `s00_calibrate`
 must run first on a new machine: the others compare per-step times with its numbers. Every
@@ -167,6 +172,18 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
   systemd-coredump) a crashed test job needs minutes to exit and holds its card meanwhile.
 - While the keeper is down (under a second when it is killed), `docker exec` into a managed
   container is refused. A test that kills the keeper must not launch commands in that moment.
+- Some drivers show a card's type (its entry in the driver's card list) only to containers that
+  were given the card. `tests/progs/build.sh` reads the compile target from there, so its
+  container needs `--device /dev/kfd --device /dev/dri`; without them it says so and builds for
+  gfx942, and on other cards the HIP program then crashes and the kernel binaries do not load.
+- On a machine whose crash dumps you cannot delete, or whose system disk is nearly full, give the
+  test containers `--ulimit core=1` (`HD_DOCKER_EXTRA`). With a core limit of exactly 1 the kernel
+  does not call the dump handler (apport, systemd-coredump) at all; with 0 it still does.
+- `pkill -f <pattern>` inside `bash -c '...'` also matches that shell, whose command line holds
+  the pattern, and the rest of the script never runs. Write the pattern as `[t]ools/referee.py`.
+- Not every Docker lets you start what HotDesk needs: one cluster's authorization plugin refused
+  `--privileged` and `--pid=host`. Look at `docker info` (authorization plugins) before planning
+  a run on a machine you do not administer; there is nothing to work around.
 
 ## Documentation
 

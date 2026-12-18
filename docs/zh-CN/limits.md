@@ -15,6 +15,7 @@
 ## 已知的限制
 
 - 只支持 AMD 显卡（amdgpu + KFD）。别的设备要写一个设备描述，见[支持别的设备](devices.md)。
+- HotDesk 自己要有服务器的 root，或者有权起一个带 `--privileged --pid=host --cgroupns=host` 的容器：它得看到别的容器里的进程、读驱动里每个进程的记录、把视图铺进那些容器。管理员把 Docker 设成不许普通用户起这种容器的机器上，只有管理员能装（比如用 `deploy/` 里的 systemd 示例）。在一套 MI355X 集群上遇到过：那里的 Docker 拒绝 `--privileged`，单独的 `--pid=host` 也拒绝，HotDesk 起不来；在那种卡上改做了哪些核对，见[测试和结果](testing.md)。
 - 不支持 `--privileged` 容器（Docker 不给特权容器装过滤规则，HotDesk 管不到它；它用的卡算“外面的人在用”）、Kubernetes（没做）、
   用图形接口做计算的程序（Vulkan / OpenGL）。对归它管的容器用 `docker exec --privileged` 没有问题：进来的命令照样排队。
 - 没测过的：rootless Docker；一张卡切成多个计算分区（CPX）的机器（这种机器上“等显存还回来”那一步会自动跳过）。

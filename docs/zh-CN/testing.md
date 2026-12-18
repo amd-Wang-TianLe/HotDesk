@@ -11,12 +11,26 @@
 
 ```bash
 export HD=$PWD RUN=<一个可写的目录> HD_PREFIX=<测试容器名的前缀>
-docker run --rm -v $HD:/hd:ro -v $RUN:/out <带 ROCm 和 PyTorch 的镜像> bash /hd/tests/progs/build.sh /out/build
+docker run --rm --device /dev/kfd --device /dev/dri -v $HD:/hd:ro -v $RUN:/out <带 ROCm 和 PyTorch 的镜像> bash /hd/tests/progs/build.sh /out/build
 mkdir -p $RUN/prebuilt && cp $RUN/build/{co_loader,lcg_prebuilt.co,rawdoor} $RUN/prebuilt/
 bash tests/gpu/run_all.sh                  # 全部场景，约 50 分钟；日志在 $RUN/<场景>.log
 bash tests/gpu/run_all.sh s04_cards        # 单个
 SOAK_S=10800 python3 tests/gpu/s09_soak.py # 长时间混跑（默认 600 秒）
 ```
+
+只能用 docker、用不了 sudo 的机器上，同一套场景放进一个特权容器里跑：它和宿主机共用进程列表和 cgroup，和 HotDesk 自己作为一个容器运行时一样；
+容器里的 `sudo` 是个替身，直接执行后面的命令：
+
+```bash
+bash tests/gpu/in_container.sh start       # 测试台容器，名字是 ${HD_PREFIX}bench
+bash tests/gpu/in_container.sh build       # 编译测试程序
+bash tests/gpu/in_container.sh unit        # 单元测试，包括两个要 root 的
+bash tests/gpu/in_container.sh run         # 全部场景，放后台跑；看 $RUN/batch.log
+bash tests/gpu/in_container.sh stop        # 全部删掉，包括 /run/hotdesk
+```
+
+这样跑时，s11 里“直接在服务器上起”指的是在这个容器里起，systemd 那一部分不跑（共 524 项，不是 526 项；在 MI308X 那台机器上全部通过）。
+机器上的崩溃转储自己删不掉时，加 `HD_DOCKER_EXTRA="--ulimit core=1"`：core 上限正好是 1 时，内核根本不去调系统的转储程序，故意崩溃的测试任务什么都不会留下。
 
 | 场景 | 检查项 | MI308X × 8 | MI300X × 8 |
 |---|---|---|---|
@@ -50,6 +64,21 @@ SOAK_S=10800 python3 tests/gpu/s09_soak.py # 长时间混跑（默认 600 秒）
 [CLAUDE.md](../../CLAUDE.md) 问题表里有好几条就是在那台机器上查出来的。
 
 当前这一版在第三台 MI300X 机器上（Linux 6.9、没开 `CONFIG_PROC_CHILDREN`，Docker 29.1，systemd-coredump）也整套通过（526 项），之后在那台机器上作为一个容器正式启用（带 `--promise-s 600`）。启用后用“每个要 4 张卡”的任务核对过：前两个各拿到机器的一半，第三个排队，前面先跑完的那个一还卡它就接上。
+
+MI355X：在一套 MI355X 集群的一个节点上（Linux 6.8、Docker 29.9、驱动 6.16；8 张卡，每张 288 GB，编译目标 gfx950）HotDesk 起不来，所以这些场景没有在上面跑：
+那套集群的 Docker 不许普通用户用 `--privileged` 和 `--pid=host`（见[已知的限制](limits.md)）。不需要这些权限就能核对的，在普通容器里核对了，并在 MI308X 那台机器上照样做了一遍用来对比：
+
+| | MI355X | MI308X |
+|---|---|---|
+| 五种测试程序各自单独跑 | 五种的结果都和参考值一致 | 一样 |
+| 独占时每步耗时（HIP 程序） | 0.037 毫秒 | 0.100 毫秒 |
+| 测试程序向驱动发的调用 | 20 种；运行库的第一个是 GET_VERSION，CREATE_QUEUE 在程序第一次真算时才出现；没有设备描述里不认识的 | 同样的调用、同样的先后，另多一种 HotDesk 不管的（SVM） |
+| `rocm-smi`、`amd-smi`、直接读状态文件 | 不向驱动发调用 | 不向驱动发调用 |
+| 经 PyTorch 或 HIP 查卡 | 会启动运行库，但不建计算队列 | 一样 |
+| HotDesk 要覆盖的 13 个状态文件、驱动里每个进程的记录 | 都在 | 都在 |
+
+也就是说，在 MI355X 上没有看到 HotDesk 处理不了的东西。没核对的：所有要靠“门”本身的部分；还有运行库启动时占多少显存（一个进程占到 64 MB 以上才算在用卡，`--vram-budget-mb`）。
+这次核对还查出测试台自己的一个毛病：那个节点的驱动只让“拿到显卡的容器”读显卡型号，而编译那一步原来是在没给显卡的容器里做的，于是按错的型号编了。现在编译容器带上显卡，读不到型号时会明说。
 
 长时间混跑的 3 小时版（MI308X，当前这一版）：12,414 条命令，没被杀的全部结果正确，54 万次采样没有两个任务同时在一张卡上算；
 期间 daemon 被重启 23 次、keeper 被强杀 13 次、viewer 被强杀 8 次和正常结束 7 次，三个进程自己没有报告过任何问题。

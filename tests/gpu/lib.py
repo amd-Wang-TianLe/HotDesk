@@ -1,4 +1,5 @@
-"""Helpers for the on-GPU scenarios. Runs on the test machine (host python3, docker, sudo).
+"""Helpers for the on-GPU scenarios. Runs on the test machine (host python3, docker, sudo; without
+sudo: inside one privileged container, see in_container.sh).
 
 A scenario is a small script that: starts the gatekeeper, starts a few containers, launches
 jobs (the five kinds of test program) at chosen moments, lets the independent referee watch
@@ -6,7 +7,8 @@ the driver, and then checks: every job got the right result, no two jobs compute
 at the same time, plus whatever that scenario is about.
 
 Environment: HD (repo), RUN (output directory), HD_IMAGE (image with ROCm + PyTorch),
-HD_PREFIX (container name prefix).
+HD_PREFIX (container name prefix), HD_DOCKER_EXTRA (more `docker run` options for every test
+container, e.g. "--ulimit core=0" on a machine whose crash dumps you cannot clean up).
 """
 from __future__ import annotations
 
@@ -22,6 +24,7 @@ HD = os.environ.get("HD") or os.path.abspath(os.path.join(HERE, "..", ".."))
 RUN = os.environ.get("RUN") or os.path.abspath(os.path.join(HD, "..", "..", "run"))
 IMAGE = os.environ.get("HD_IMAGE", "rocm/pytorch:rocm7.2.4_ubuntu24.04_py3.12_pytorch_release_2.10.0")
 PREFIX = os.environ.get("HD_PREFIX", "hotdesk-test-")
+DOCKER_EXTRA = shlex.split(os.environ.get("HD_DOCKER_EXTRA", ""))
 KINDS = {"py": "Python", "pyc": "Python 先编译后跑", "hip": "HIP", "asm": "汇编", "bin": "二进制"}
 N = 1 << 24
 
@@ -207,7 +210,7 @@ class Bench:
         dev = [x for d in devices for x in ("--device", d)]
         r = sh(["docker", "run", "-d", "--name", name, "--hostname", hostname or short, "--init", "--network", "none",
                 *dev, "--group-add", "44", "--group-add", "109",
-                "--security-opt", f"seccomp={sec}", "-v", f"{HD}:/hd:ro", "-v", f"{RUN}:/out", *extra, IMAGE,
+                "--security-opt", f"seccomp={sec}", "-v", f"{HD}:/hd:ro", "-v", f"{RUN}:/out", *DOCKER_EXTRA, *extra, IMAGE,
                 "sleep", "infinity"])
         if r.returncode != 0:
             raise RuntimeError(f"docker run {name} failed: {r.stderr[-400:]}")

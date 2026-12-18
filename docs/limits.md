@@ -19,6 +19,13 @@ processes in the container, changed files and program output are identical. The 
 ## Known limits
 
 - AMD GPUs (amdgpu + KFD) only. Other devices need a device description, see [Other devices](devices.md).
+- HotDesk itself needs root on the server, or permission to start a container with
+  `--privileged --pid=host --cgroupns=host`: it has to see the processes of the other containers,
+  read the driver's per-process records and lay its view into them. Where the administrators have
+  set Docker to refuse such containers to ordinary users, only the administrators can run it
+  (for example with the systemd unit in `deploy/`). Seen on an MI355X cluster: its Docker
+  refused `--privileged`, and `--pid=host` on its own as well, so HotDesk could not be started
+  there; what was checked on that card instead is in [Tests and results](testing.md).
 - Not supported: `--privileged` containers (Docker gives a privileged container no filter, so
   HotDesk does not see it; a card it uses counts as "in use by somebody outside"), Kubernetes
   (not done), programs that compute through the graphics interfaces (Vulkan / OpenGL).

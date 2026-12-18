@@ -16,12 +16,30 @@ containers and remove them afterwards):
 
 ```bash
 export HD=$PWD RUN=<a writable directory> HD_PREFIX=<prefix for test container names>
-docker run --rm -v $HD:/hd:ro -v $RUN:/out <an image with ROCm and PyTorch> bash /hd/tests/progs/build.sh /out/build
+docker run --rm --device /dev/kfd --device /dev/dri -v $HD:/hd:ro -v $RUN:/out <an image with ROCm and PyTorch> bash /hd/tests/progs/build.sh /out/build
 mkdir -p $RUN/prebuilt && cp $RUN/build/{co_loader,lcg_prebuilt.co,rawdoor} $RUN/prebuilt/
 bash tests/gpu/run_all.sh                  # all scenarios, about 50 minutes; logs in $RUN/<scenario>.log
 bash tests/gpu/run_all.sh s04_cards        # one
 SOAK_S=10800 python3 tests/gpu/s09_soak.py # the long mixed run (default 600 s)
 ```
+
+On a machine where you may use docker but not sudo, the same scenarios run inside one privileged
+container that shares the host's process list and cgroups, the way HotDesk itself runs as a
+container; `sudo` inside it is a stand-in that simply runs the command:
+
+```bash
+bash tests/gpu/in_container.sh start       # the bench container, ${HD_PREFIX}bench
+bash tests/gpu/in_container.sh build       # the test programs
+bash tests/gpu/in_container.sh unit        # the unit tests, the two that need root included
+bash tests/gpu/in_container.sh run         # all scenarios, in the background; follow $RUN/batch.log
+bash tests/gpu/in_container.sh stop        # remove everything again, /run/hotdesk included
+```
+
+Run that way, "on the host" in s11 means inside that container and its systemd part is left out
+(524 checks instead of 526; all passed on the MI308X machine). On a machine where you could not
+delete crash dumps, add `HD_DOCKER_EXTRA="--ulimit core=1"`: with a core limit of exactly 1 the
+kernel does not call the system's dump handler at all, so the test jobs that crash on purpose
+leave nothing behind.
 
 | scenario | checks | MI308X x 8 | MI300X x 8 |
 |---|---|---|---|
@@ -62,6 +80,28 @@ The current version also passed the whole suite (526 checks) on a third MI300X m
 service there, as a container with `--promise-s 600`. A check of the deployed instance with
 jobs that need 4 cards each: the first two got the two halves of the machine, the third waited
 and took over the cards of the one that finished first.
+
+MI355X: on a node of an MI355X cluster (Linux 6.8, Docker 29.9, driver 6.16; 8 cards of 288 GB,
+compile target gfx950) HotDesk could not be started, so the scenarios did not run there: that
+cluster's Docker refuses `--privileged` and `--pid=host` to its users (see [limits](limits.md)).
+What can be checked without those rights was checked in ordinary containers, and the same
+check was repeated on the MI308X machine for comparison:
+
+| | MI355X | MI308X |
+|---|---|---|
+| the five test programs alone | all five give the reference result | the same |
+| per-step time alone (HIP program) | 0.037 ms | 0.100 ms |
+| driver calls of a test program | 20 different calls; the runtime's first is GET_VERSION, CREATE_QUEUE comes when the program first computes; none unknown to the device description | the same calls in the same order, plus one that HotDesk does not act on (SVM) |
+| `rocm-smi`, `amd-smi`, reading the status files | no driver call | no driver call |
+| questions asked through PyTorch or HIP | start the runtime, never create a queue | the same |
+| the 13 status files HotDesk overlays, the driver's per-process records | all there | all there |
+
+Nothing was seen on MI355X that HotDesk would not handle. Not checked there: everything that
+needs the gate itself, and how much card memory the runtime takes when it starts (a process may
+hold 64 MB before it counts as using the card, `--vram-budget-mb`). The check found one fault of
+the test bench: that node's driver shows a card's type only to containers that were given the
+card, so the build step, which ran without the cards, built for the wrong target. It now gets
+the cards and says so when it cannot read the type.
 
 The 3-hour version of the long mixed run (MI308X, current version): 12,414 commands, every job
 that was not killed correct, 542,000 referee samples without two jobs computing on one card;

@@ -32,8 +32,9 @@ def main() -> None:
     ap.add_argument("--hold", type=float, default=0.0, help="stay alive this long after computing (card stays attached)")
     ap.add_argument("--wake-iters", type=int, default=0, help="after --hold, compute this many more iterations")
     ap.add_argument("--extra-compiles", type=int, default=0)
-    ap.add_argument("--arch", default="gfx942")
+    ap.add_argument("--arch", default="", help="compile target; default: what this machine's cards are")
     a = ap.parse_args()
+    a.arch = a.arch or common.gpu_arch()
     t_start = time.time()
     hip = ctypes.CDLL("libamdhip64.so")
     ck = lambda rc, what: (_ for _ in ()).throw(RuntimeError(f"{what} failed: {rc}")) if rc else None
