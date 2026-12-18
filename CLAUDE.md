@@ -128,6 +128,12 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
     keep its first cards out of their way for `promise_s` only (`pick_order`,
     `tests/unit/test_order.py`). The cure is in the program (docs/agents.md, "Start the GPU runtime
     late"); `--promise-s` is for programs that cannot be changed.
+    When every card is busy the job is put behind the card expected to be free first
+    (`Policy.free_in`: what is left of the occupant's usual time on a card, or as long again as it
+    has had it when the command was never seen, plus the time of the jobs already waiting there).
+    A job cannot change cards after its runtime has started, so this guess is its whole wait:
+    with a 9-minute model server on four cards and short tests on the other four, picking by
+    position sent a one-card test behind the server for five minutes (`s04_cards` part G).
 
 ## Bugs the tests found (and which test now guards each)
 
@@ -181,6 +187,11 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
   does not call the dump handler (apport, systemd-coredump) at all; with 0 it still does.
 - `pkill -f <pattern>` inside `bash -c '...'` also matches that shell, whose command line holds
   the pattern, and the rest of the script never runs. Write the pattern as `[t]ools/referee.py`.
+- `s04_cards` part B ("the two jobs too many do not queue behind the same card") fails once in a while. A card
+  that is free counts as free even when other jobs were shown it a moment ago and have not come for it yet;
+  if the second extra job starts its runtime in that instant, it is shown the same card as the first. Seen once
+  in about fifteen runs; the ordering of free cards did not change on 2026-12-19. Run the scenario again, and
+  if a real workload suffers from it, let such a card count as taken for a few seconds.
 - Not every Docker lets you start what HotDesk needs: one cluster's authorization plugin refused
   `--privileged` and `--pid=host`. Look at `docker info` (authorization plugins) before planning
   a run on a machine you do not administer; there is nothing to work around.

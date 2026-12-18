@@ -2,7 +2,8 @@
 """Scenario "which cards": jobs do not say how many cards they need or which ones; they take
 free cards. Programs all written for "card 0" land on different real cards; jobs of 1, 2, 4 and
 8 cards mix; when cards run out jobs queue; a job that asks for one more card half-way; two
-multi-card jobs starting at the same moment; a container that may only see two cards.
+multi-card jobs starting at the same moment; a job that arrives when every card is busy; a
+container that may only see two cards.
 """
 import os
 import sys
@@ -146,6 +147,37 @@ u_s = b.cards_used("S")
 b.check("F. 在它后面来的小任务没有去占它还在等的那 4 张卡（用的是它已经用完让出来的卡），也没有拖慢它",
         bool(S.result) and len(u_s) == 1 and not set(u_s) & set(u_l) and max(late) - l_end < 1.5,
         f"小任务用卡{u_s}，等了 {S.result['first_use_s']:.1f} 秒" if S.result else "")
+
+# G. every card is busy when a job arrives. It cannot change cards once its runtime has started, so which busy
+#    card it is put behind is its whole wait: it must be the one expected to be free first, not the first by position.
+#    Wave 1: commands HotDesk has never seen - it goes by how long each occupant has had its cards.
+#    Wave 2: the same commands again - it knows how long each kept its cards last time.
+c3 = b.container("k3")
+for wave, (t_short, t_one) in ((1, (12.0, 14.5)), (2, (0.5, 3.5))):
+    LONG = launcher("LONG", "hip", "0,1,2,3", 24.0, c1)
+    SHORT = launcher("SHORT", "asm", "0,1,2,3", 6.0, c2, at=t_short)
+    ONE = b.add("ONE", "bin", c3, seconds=2.0, device=0, at=t_one)
+    G = [LONG, SHORT, ONE]
+    b.run(jobs=G, timeout=180)
+    b.check_results(G)
+    b.lap()
+    u_long, u_short, u_one = b.cards_used("LONG"), b.cards_used("SHORT"), b.cards_used("ONE")
+    short_end = max(s[1] for s in spans(SHORT)) if spans(SHORT) else 0
+    long_end = max(s[1] for s in spans(LONG)) if spans(LONG) else 0
+    one_start = ONE.result["t_loop0"] if ONE.result else 0
+    how = "没见过这几条命令，按各自已经占了多久估" if wave == 1 else "见过这几条命令，按上次各占了多久估"
+    b.check(f"G. 8 张卡全忙时来的任务（{how}）：排到先空出来的卡后面，不是按卡号排到占得久的任务后面",
+            bool(ONE.result) and len(u_one) == 1 and set(u_one) <= set(u_short) and len(u_long) == 4 and len(u_short) == 4
+            and -0.05 <= one_start - short_end < 2.0 and one_start < long_end - 3.0,
+            (f"长任务用卡{u_long}，短任务用卡{u_short}，后来的任务用卡{u_one}：短任务结束后 {one_start - short_end:.2f} 秒开始算"
+             f"（等了 {ONE.result['first_use_s']:.1f} 秒；长任务这时还要 {long_end - one_start:.1f} 秒才结束）") if ONE.result else "")
+    if wave == 2:
+        evs = b.events_list()
+        lab = {e["job"]: e.get("label", "") for e in evs if e["ev"] == "job_new"}
+        est = [e.get("all_busy_free_in_s") for e in evs if e["ev"] == "order" and "--label ONE " in lab.get(e["job"], "")]
+        vals = [x for x in (est[-1] or [])] if est else []
+        b.check("G. 事件记录里写着它当时对每张卡“还要多久空出来”的估计（短任务的卡比长任务的卡早）",
+                len(vals) == 8 and None not in vals and max(vals[i] for i in u_short) < min(vals[i] for i in u_long), str(est[-1] if est else None))
 
 # H. a container that is only given two of the cards: its jobs must still see exactly those two
 two = ("/dev/kfd", "/dev/dri/renderD128", "/dev/dri/renderD136")

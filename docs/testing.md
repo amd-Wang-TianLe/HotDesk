@@ -47,7 +47,7 @@ leave nothing behind.
 | s01 between containers (incl. a static program that makes the system call itself, 64-bit and 32-bit entry) | 25 | pass | pass |
 | s02 inside one container (docker exec, the way Claude Code / Codex / Gemini spawn commands, a home-made workflow) | 46 | pass | pass |
 | s03 one command, several processes | 26 | pass | pass |
-| s04 which cards | 75 | pass | pass |
+| s04 which cards | 75 ² | pass | pass |
 | s05 queries (incl. large-memory jobs back to back) | 90 | pass | pass |
 | s06 long holders (threshold 20 s); s06_long (the real 10 minutes) | 32 + 9 | pass | pass |
 | s07 faults (killed, crashed while the system writes a crash dump, container removed, daemon restarted, outside processes, `docker exec --privileged`) | 34 | pass | pass |
@@ -60,6 +60,8 @@ The last check of every scenario is "the three HotDesk processes reported no ign
 and no stall of their own" (see `hotdesk/selfcheck.py`).
 
 ¹ 45 checks on the MI300X machine: it has no `strace` on the host, so that one check is skipped.
+
+² 88 checks since the change of 2026-12-19 (a new part: a job that arrives when every card is busy), see below.
 
 Totals of the current version: 526 checks on MI308X, 525 on MI300X, nothing failed. The two
 machines differ in more than the cards, which is the point of testing on both:
@@ -74,6 +76,16 @@ machines differ in more than the cards, which is the point of testing on both:
 An earlier version also passed the whole suite on a second MI300X machine (Linux 5.15, Docker
 27.5, apport: a crashed process needs minutes to exit; 511 checks). Several of the bugs in the
 table in [CLAUDE.md](../CLAUDE.md) were found there.
+
+Since 2026-12-19 a job that finds every card busy is put behind the card expected to be free
+first instead of the first busy card by position (in real use a one-card test had been put
+behind a model server that kept its cards for nine minutes, see [limits](limits.md)). That
+version ran the whole suite twice on the second MI300X machine: all checks about the change and
+all of the other twelve scenarios passed both times (539 checks with the 13 new ones). One older
+check of s04 ("two jobs too many for the cards do not queue behind the same card") failed in one
+of the two runs and passed in three more runs of that scenario: when the second of those jobs
+starts its runtime in the instant in which the card shown to the first is still free, both are
+shown that card. The rule before the change makes the same choice in that instant.
 
 The current version also passed the whole suite (526 checks) on a third MI300X machine (Linux
 6.9 without `CONFIG_PROC_CHILDREN`, Docker 29.1, systemd-coredump) before it was put into

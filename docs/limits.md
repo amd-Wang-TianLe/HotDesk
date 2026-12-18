@@ -39,7 +39,10 @@ processes in the container, changed files and program output are identical. The 
   [Putting a task under HotDesk](agents.md).
 - Cards are chosen when a job starts its GPU runtime, not when it first uses a card. If all cards
   are taken at that moment, the job queues behind one of them even if another one becomes free
-  first. Measured with real agents' rhythm: with 10-12 agents on 8 cards they wait about twice
+  first. It is put behind the card HotDesk expects to be free first: an occupant
+  seen before is expected to keep its card as long as last time, one not seen before as long
+  again as it has had it so far - so a long job that has only just started for the first time
+  can still be guessed wrong. Measured with real agents' rhythm: with 10-12 agents on 8 cards they wait about twice
   as long as they would if a job could take whichever card frees first (12 agents: 14 % of their
   time instead of 7 %; see [operations](operations.md), "How many agents fit on one machine").
   The longer a program waits between starting the runtime and using a card, the staler its

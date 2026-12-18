@@ -126,6 +126,9 @@ class Daemon:
         self.orders: dict = {}                        # job key -> {"order", "k", "pids", "t"}
         self.rt_pids: dict = {}                       # process that started the runtime -> its job
         self.demand: dict = {}                        # (container, command line) -> cards that job used last time
+        self.usual: dict = {}                         # (container, command line) -> seconds that job kept a card last time
+        self.took: dict = {}                          # (job, card) -> when it got the card
+        self.recent: list = []                        # how long the last jobs kept their cards (for jobs not seen before)
         self.job_max: dict = {}                       # job key -> most cards it held at once
         self.jobroot: dict = {}                       # job key -> pid of the job's root process
         self.jobagent: dict = {}                      # job key -> name of the agent that issued it
@@ -160,8 +163,17 @@ class Daemon:
     def event(self, ev: str, **kw) -> None:
         if ev in ("card_taken", "card_free", "lent", "returned", "external"):
             self.cards_dirty = True                     # the viewer must hear who is on which card
+        if ev == "card_taken":
+            self.took[(kw.get("job"), kw.get("card"))] = time.monotonic()
         if ev == "card_free":                           # the job left this card: forget what we watched of it there
             self.act.pop((kw.get("job"), kw.get("card")), None)
+            t = self.took.pop((kw.get("job"), kw.get("card")), None)
+            info = self.jobinfo.get(kw.get("job"))
+            if t is not None:                           # remember how long this kind of job keeps a card
+                kept = time.monotonic() - t
+                self.recent = (self.recent + [kept])[-50:]
+                if info:
+                    self.usual[(info["container"], info["sig"])] = kept
             pause.thaw(self.paused.pop((kw.get("job"), kw.get("card")), None))
             self.drain.setdefault(kw.get("card"), time.monotonic())    # do not hand the card on before its memory is back
             self.policy.hold = set(self.drain)
@@ -401,12 +413,20 @@ class Daemon:
         self.event("view_detached", containers=len(done), mounts=n)
         self.lay_views(time.monotonic())                # nobody waits for a view that is not coming
 
+    def usual_of(self, key: tuple):
+        """How long this kind of job kept a card last time (None: not seen before in that container)."""
+        info = self.jobinfo.get(key)
+        return self.usual.get((info["container"], info["sig"])) if info else None
+
     def pick_order(self, key: tuple) -> list:
         """Positions of the cards in the order this job should see them: free first, then cards other
-        jobs are about to take, then cards in use; ties by position."""
+        jobs are about to take, then cards in use - of those, the one expected to be free soonest
+        first (a job cannot change cards once it has started its runtime, so which busy card it is
+        put behind decides how long it waits); ties by position."""
         n = len(self.cards)
-        busy, promised = [0] * n, [0] * n
+        busy, promised, later = [0] * n, [0] * n, [0.0] * n
         now = time.monotonic()
+        typical = sorted(self.recent)[len(self.recent) // 2] if self.recent else 30.0
         for i, c in enumerate(self.cards):
             g = c["gpu_id"]
             others = [k for k, p in self.policy.present[g].items() if k != key and p.state == ACTIVE]
@@ -423,10 +443,24 @@ class Daemon:
             if j is None and now - o["t"] > self.cfg.promise_s:
                 continue                                # asked which cards exist long ago and never came for one
             held = {self.index_of[g] for g in j.cards} if j is not None else set()
+            u = self.usual_of(k2)
+            at_gate = {self.index_of.get(r.card) for r in getattr(j, "parked", {}).values()} if j is not None else set()
             for i in o["order"][:max(o["k"], len(held))]:
                 if i not in held:
                     promised[i] += 1                    # that job has been shown this card and has not taken it yet
-        return sorted(range(n), key=lambda i: (busy[i], promised[i], i))
+                    if i not in at_gate:                # (one that waits for it at the gate is counted by the books below)
+                        later[i] += typical if u is None else u
+        wait, est = [0] * n, [0] * n                    # busy cards only: seconds until free (ordered in steps of 5 s)
+        for i, c in enumerate(self.cards):
+            if busy[i] == 2:
+                g = c["gpu_id"]
+                if g in self.policy.external:
+                    wait[i], est[i] = 10 ** 6, None     # somebody outside: no idea
+                else:
+                    secs = self.policy.free_in(g, key, now, self.usual_of, typical) + later[i]
+                    wait[i], est[i] = int(secs // 5), round(secs)
+        self.last_est = est if min(busy) > 0 else None  # (written to the log when no card was free)
+        return sorted(range(n), key=lambda i: (busy[i], promised[i] if busy[i] < 2 else 0, wait[i], i))
 
     def on_runtime_start(self, tid: int) -> None:
         if not self.cfg.spread:
@@ -442,7 +476,8 @@ class Daemon:
             if not k:                                   # never seen: one card per process of the same program
                 k, how = max(1, self.lookalikes(job.key, pid, waiting_only=False) + 1), "counted processes"
             o = self.orders[job.key] = {"order": self.pick_order(job.key), "k": k, "pids": set(), "t": time.monotonic()}
-            self.event("order", job=job.key, order=o["order"], expects_cards=k, how=how)
+            more = {"all_busy_free_in_s": self.last_est} if self.last_est is not None else {}
+            self.event("order", job=job.key, order=o["order"], expects_cards=k, how=how, **more)
         r = self.view.call({"op": "order", "pid": pid, "order": o["order"], "container": job.container})
         if r is None:
             return

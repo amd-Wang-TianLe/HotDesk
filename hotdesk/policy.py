@@ -184,6 +184,25 @@ class Policy:
             self.jobs.pop(j.key, None)
             self.log("job_done", job=j.key)
 
+    def free_in(self, card: int, key, now: float, usual=lambda k: None, typical: float = 30.0) -> float:
+        """A guess at how many seconds from now ``card`` will be free for a newcomer ``key``: what its
+        occupant still needs, plus the time of every job already waiting for it. ``usual(job)`` is how
+        long that kind of job kept a card last time (None: not seen before). An occupant not seen
+        before is taken to need as long again as it has had; one that is past its usual time, as
+        long again as it is overdue. Only a guess - it decides which busy card a newcomer is put
+        behind, never whether a job may run."""
+        left = 0.0
+        for k, p in self.present.get(card, {}).items():
+            if k == key or p.state != ACTIVE:
+                continue
+            had, u = max(0.0, now - p.since), usual(k)
+            left = max(left, had if u is None else abs(u - had))
+        for j in self.jobs.values():
+            if j.key != key and any(r.card == card for r in j.parked.values()):
+                u = usual(j.key)
+                left += typical if u is None else u
+        return left
+
     def set_external(self, cards) -> None:
         cards = set(cards) & set(self.cards)
         if cards != self.external:
