@@ -57,6 +57,12 @@ An earlier version also passed the whole suite on a second MI300X machine (Linux
 27.5, apport: a crashed process needs minutes to exit; 511 checks). Several of the bugs in the
 table in [CLAUDE.md](../CLAUDE.md) were found there.
 
+The current version also passed the whole suite (526 checks) on a third MI300X machine (Linux
+6.9 without `CONFIG_PROC_CHILDREN`, Docker 29.1, systemd-coredump) before it was put into
+service there, as a container with `--promise-s 600`. A check of the deployed instance with
+jobs that need 4 cards each: the first two got the two halves of the machine, the third waited
+and took over the cards of the one that finished first.
+
 The 3-hour version of the long mixed run (MI308X, current version): 12,414 commands, every job
 that was not killed correct, 542,000 referee samples without two jobs computing on one card;
 meanwhile the daemon was restarted 23 times, the keeper killed 13 times, the viewer killed 8
