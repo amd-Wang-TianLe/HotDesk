@@ -30,7 +30,7 @@ hotdesk/
   devices/amd_kfd.py                     the only device-specific file (ioctl numbers, sysfs paths, status files)
 bin/hotdesk       runs the command line from a checkout
 deploy/           hotdesk-container.sh (run as one container), hotdesk.service (systemd example)
-tests/unit/       no GPU needed: test_jobs, test_policy, test_looks, test_viewfs, test_selfcheck, test_load; test_pause needs
+tests/unit/       no GPU needed: test_jobs, test_policy, test_looks, test_viewfs, test_selfcheck, test_load, test_order; test_pause needs
                   root + cgroup v2; test_view_detach needs root + the AMD driver's files (a real view, a real viewer)
 tests/gpu/        scenarios on real cards (s00 ... s11), lib.py = the bench, run_all.sh
 tests/progs/      five test programs doing the same work (Python, Python-then-compile, HIP, assembly, prebuilt binary)
@@ -38,13 +38,14 @@ tests/probes/     q_all.py (asks about the cards in five ways), inspect_proc.py,
                   view_relay_race.py / view_kill_hang.py: bursts of jobs while the viewer is killed or ended
 tests/fake/       stand-ins that spawn commands the way Claude Code / Codex / Gemini CLI do
 tools/            referee.py (independent check from driver records), observe.py (log-only gate), make_diagram.py
-docs/             user documentation (English), docs/zh-CN/ (Chinese), docs/img/ (README picture)
+docs/             user documentation (English), docs/zh-CN/ (Chinese), docs/img/ (README picture);
+                  docs/agents.md = what to tell the tasks that run under HotDesk
 ```
 
 ## Running the tests
 
 ```bash
-for t in jobs policy looks viewfs selfcheck load; do python3 tests/unit/test_$t.py | tail -1; done
+for t in jobs policy looks viewfs selfcheck load order; do python3 tests/unit/test_$t.py | tail -1; done
 sudo python3 tests/unit/test_pause.py          # root + cgroup v2
 sudo python3 tests/unit/test_view_detach.py    # root + a machine with AMD GPUs
 
@@ -115,6 +116,13 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
     machines that write crash dumps a crashed process keeps its queues and its memory for
     minutes (`CoreDumping: 1` in `/proc/<pid>/status`, `jobs.dumping_core`). It will never compute
     again, so its card may be lent at once - under the same memory limit as any lent card.
+13. **The card order is decided at the first runtime start of a job's process, and dropped again
+    when that process exits without having come for a card** (`on_runtime_start`, `orders`). Helper
+    programs that only ask which GPU model this is therefore do not pin anything. A process that
+    starts the runtime early and uses a card minutes later arrives with a stale order: other jobs
+    keep its first cards out of their way for `promise_s` only (`pick_order`,
+    `tests/unit/test_order.py`). The cure is in the program (docs/agents.md, "Start the GPU runtime
+    late"); `--promise-s` is for programs that cannot be changed.
 
 ## Bugs the tests found (and which test now guards each)
 

@@ -27,7 +27,7 @@ def cmd_daemon(a) -> None:
                  state_dir=a.state_dir, events=a.events, settle_s=a.settle,
                  deadlock_s=a.deadlock, vram_budget_mb=a.vram_budget_mb, harness=tuple(a.harness or ()),
                  respect_external=not a.ignore_external, idle_lend_s=a.idle_lend_s,
-                 lend_max_mem_pct=a.lend_max_mem_pct, idle_cpu_pct=a.idle_cpu_pct)
+                 lend_max_mem_pct=a.lend_max_mem_pct, idle_cpu_pct=a.idle_cpu_pct, promise_s=a.promise_s)
     Daemon(cfg).run()
 
 
@@ -199,6 +199,9 @@ def main() -> None:
                    help="lend the card of a job that did nothing for this many seconds to a waiting job (0: never)")
     d.add_argument("--lend-max-mem-pct", type=float, default=10.0, help="... only if it holds at most this share of the card's memory")
     d.add_argument("--idle-cpu-pct", type=float, default=5.0, help="'did nothing' also means less CPU than this share of one core")
+    d.add_argument("--promise-s", type=float, default=60.0,
+                   help="a job that started its GPU runtime keeps its first cards marked 'about to be taken' this long; "
+                        "raise it when jobs prepare for minutes before they first use a card")
     d.set_defaults(fn=cmd_daemon)
     p = sub.add_parser("profile", help="print the seccomp profile for `docker run --security-opt seccomp=`")
     p.add_argument("--socket", default=DEFAULT_SOCKET)

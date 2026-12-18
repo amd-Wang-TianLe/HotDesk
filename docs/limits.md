@@ -25,10 +25,22 @@ processes in the container, changed files and program output are identical. The 
   `docker exec --privileged` into a managed container is fine: such a command queues like any other.
 - Not tested: rootless Docker; machines whose cards are split into compute partitions (CPX) -
   there the "wait until the memory is back" step is skipped automatically.
-- A program that puts data on a card first and compiles afterwards holds the card while it
-  compiles (when the data exceeds 64 MB).
-- Cards are chosen when a job starts. If all cards are taken at that moment, the job queues
-  behind one of them even if another one becomes free first.
+- HotDesk cannot change the order in which a program does things. A program that puts data on
+  a card first and compiles, traces or reads files afterwards holds the card meanwhile (when the
+  data exceeds 64 MB). A kernel test written that way held its card for 74 to 147 s per run and
+  needed it for about 10 s. How to write tests the other way round:
+  [Putting a task under HotDesk](agents.md).
+- Cards are chosen when a job starts its GPU runtime, not when it first uses a card. If all cards
+  are taken at that moment, the job queues behind one of them even if another one becomes free
+  first. Measured with real agents' rhythm: with 10-12 agents on 8 cards they wait about twice
+  as long as they would if a job could take whichever card frees first (12 agents: 14 % of their
+  time instead of 7 %; see [operations](operations.md), "How many agents fit on one machine").
+  The longer a program waits between starting the runtime and using a card, the staler its
+  choice: a job that started the runtime while importing its libraries and then prepared for two
+  minutes often found "its" card taken and waited behind it (up to 3.5 minutes) with other cards
+  free. Start the runtime late ([Putting a task under HotDesk](agents.md)); for programs that
+  cannot, such as servers that load for minutes, `--promise-s` keeps their first cards out of
+  other jobs' way for longer.
 - A Python program that gets Ctrl-C while waiting exits when its turn comes (Python handles
   Ctrl-C only when the library call it is in returns). `kill` and `timeout` act at once.
 - A command that puts its work in the background and exits, where the work touches a card only

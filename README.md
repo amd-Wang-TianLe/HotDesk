@@ -139,6 +139,9 @@ their turn.
 `hotdesk load` sums up the last minutes instead of this instant: how much of the time the cards
 were taken, and what share of their time the agents spent waiting for a card - the numbers that
 tell whether the server can take one more agent ([docs/operations.md](docs/operations.md)).
+How many agents fit depends mostly on how long each of their tests keeps a card. A job has its
+card from the first thing it puts there until it exits, so a test should compile, read its files
+and prepare before that: [docs/agents.md](docs/agents.md) shows how, and what to tell the agents.
 
 ### Stopping
 
@@ -176,6 +179,7 @@ docker stop -t 30 hotdesk && docker rm hotdesk    # way one (stop, not rm -f: it
 | How it works (the three processes, where the gate is, the read-only view) | [docs/how-it-works.md](docs/how-it-works.md) |
 | The rules in detail: what a job is, which cards, what queries show, lending | [docs/rules.md](docs/rules.md) |
 | Running, stopping, upgrading, systemd, what happens when a process dies | [docs/operations.md](docs/operations.md) |
+| Putting a task under HotDesk: starting the containers, what to tell the agents, tests that keep a card briefly | [docs/agents.md](docs/agents.md) |
 | Options | [docs/configuration.md](docs/configuration.md) |
 | What a container can notice; known limits | [docs/limits.md](docs/limits.md) |
 | What was tested, results and measured numbers | [docs/testing.md](docs/testing.md) |

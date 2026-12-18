@@ -134,9 +134,18 @@ of the real ones and checked against real sessions at 12):
   time), which gives about 10 agents on 8 cards. An agent that keeps a card 30 % of its time
   leaves room for about 20.
 - **GPU utilisation as `rocm-smi` shows it is no guide.** It was 2-3 % on the machine that was
-  full: while a test holds a card it mostly loads data and compiles. A test that compiles before
-  it first touches the card holds the card for less: with 40 s less on the card after each kernel
-  change, 12 agents waited 7 % of their time instead of 15 %.
+  full: while a test holds a card it mostly loads data, compiles and traces.
+- **The first thing to change is the test, not the number of agents.** The single-card rows
+  above are for a test that put its weights on the card first and did everything else
+  afterwards: 74 to 147 s on the card per run, about 10 s of them needed. Reordered
+  ([Putting a task under HotDesk](agents.md)), an agent keeps a card 6 % of its time instead of
+  52-68 %: 8 real agents plus 4 scripted ones waited 0.5 % of their time instead of 13 %, and
+  replays of the new rhythm with 64 and with 96 agents on the 8 cards waited 0.3 % and 1.4 %
+  (cards taken 54 % and 73 %). The cards stop being what runs out first; the preparation the
+  tests now do before the card needs one to two CPU cores and some 10 GB of memory per agent.
+  For the test that needs all 8 cards the same change shortens the stays on the cards by about
+  a quarter, which by the queueing rules is the difference between two and three such agents on
+  a machine.
 - **"Cards taken" alone does not tell either**: with single-card jobs waiting starts when the
   cards are taken about 75 % of the time, with jobs that need all cards already at 40 %.
 - **Do not mix job sizes on one machine if you can avoid it.** A job that needs all cards

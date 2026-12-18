@@ -1,0 +1,131 @@
+# Putting a task under HotDesk
+
+[← back to the README](../README.md)
+
+For whoever sets up the tasks that will share a machine: what to change when the containers are
+started, what to tell the agents, and how to write a test so that it keeps a card only as long as
+it needs one. The last part decides how many agents a machine can carry.
+
+## Starting the containers
+
+- One option changes: `--security-opt seccomp=/run/hotdesk/seccomp.json` instead of
+  `seccomp=unconfined`. Everything else stays (`--device /dev/kfd --device /dev/dri`, mounts,
+  image, environment). Not `--privileged`: Docker gives such a container no filter and HotDesk
+  does not see it.
+- Give every container all the cards. Do not split them by hand with `HIP_VISIBLE_DEVICES` per
+  container: every job is shown the cards with the free ones first, so "card 0" of two jobs are
+  different cards.
+- Add `--ulimit core=0`. A crashed job that writes a crash dump keeps its card until the dump is
+  written (minutes on a machine with apport or systemd-coredump).
+- One container per agent is the usual layout. Several agents in one container work too: every
+  command an agent issues is its own job.
+
+## What to tell the agent
+
+A block to paste into the task's prompt (adjust the wording, keep the points):
+
+```text
+The GPUs of this machine are shared with other agents. Nothing is installed for this and you do
+not coordinate with anybody:
+- Do not pick cards. Use card 0 (or cards 0..k-1 when a command needs k cards). You are given
+  free cards when there are any; your "card 0" is not somebody else's "card 0".
+- When the cards are taken, a command simply waits at its first real GPU use and continues by
+  itself. The same command therefore sometimes takes longer. That is normal: do not kill it, do
+  not retry it, do not try another card number. Give timeouts room for waiting.
+- A card is yours from the first thing you put on it until the process exits, and nobody else
+  can use it meanwhile. So: do everything that needs no card first (compile, read files, build
+  inputs), start one GPU command at a time, and never leave a process sitting on a card (a
+  server you no longer need, an interactive shell, a sleep). Stop servers as soon as the
+  measurement is done.
+- Queries (rocm-smi, amd-smi, torch.cuda.mem_get_info, ...) show your own use only. A card that
+  looks idle may be busy with somebody else's job; do not conclude anything from it.
+- Do not use `docker run --privileged`, and do not stop or signal processes that are not yours.
+```
+
+## Writing a test that keeps a card briefly
+
+HotDesk decides who is on a card; it cannot change the order in which a program does things.
+**A job has its card from the first thing it puts on it** (the first queue it creates, or the
+first allocation of more than 64 MB) **until its processes exit.** Whatever the program does in
+between counts, whether the card computes or not. Two real kernel tests, as their authors wrote
+them, held their cards mostly for work that needs no card:
+
+| what the test did after it had taken the card | needed the card? |
+|---|---|
+| compiled the changed kernel (JIT, at the first call) | no |
+| read weights and inputs from disk | no |
+| traced the kernel again to look it up in the compile cache (every new process does) | no |
+| ran the checks and the timing | yes |
+
+Reordered, the same tests keep their cards for a fraction of the time (numbers in
+[Tests and results](testing.md)). The pattern, in the order a test should work:
+
+1. **Compile and trace before the card, in the test process.** A JIT does two things before it
+   can run a kernel: it traces it and it generates code. Left alone it does both at the first
+   call - with the card held, if the program has put its data there by then. Do both first:
+   have the JIT compile "for later" with placeholder arguments (nothing is launched) and keep
+   the compiled function where the launch path finds it. Mind that only the generated code is
+   cached on disk. The trace is repeated by every new process, and for a large kernel it takes
+   longer than running it: "the kernel is in the cache" does not mean that nothing is left to
+   do on the card.
+2. **If the JIT cannot do that in the test process, compile in a process that cannot see a
+   GPU** (`CUDA_VISIBLE_DEVICES= HIP_VISIBLE_DEVICES= ROCR_VISIBLE_DEVICES=`, the JIT's
+   compile-only mode, inputs of the right shapes and any content). Code generation then happens
+   off the card; the trace still happens on it, and it is done twice, which the agent pays for
+   in waiting.
+3. **Read files into memory** (weights, inputs, references) before the first tensor goes to the
+   card.
+4. **Start the GPU runtime late.** HotDesk fixes the order in which a job sees the cards when
+   the job's process first initialises the GPU runtime (free cards first at that moment), not
+   when it first uses a card. A process that initialises the runtime while it imports its
+   libraries and then prepares for two minutes arrives at a card that somebody else has taken
+   since, and waits behind it while other cards are free. Libraries do this without being asked
+   (one asks "which GPU model is this?" when it is imported). Keep the runtime from starting
+   until the first tensor goes to the card: answer such questions from the task's
+   configuration during the preparation, and check with `hotdesk status` or the event log that
+   the job's `order` event comes right before its first `card_taken`.
+5. **Then go to the card**, run, and exit. Results that need long post-processing on the CPU
+   are better written out and processed by a process that never touched the card.
+6. **Let the test say what happened**: count the cache files that appeared and the kernels that
+   were first called after the card was taken, and print both at the end. An agent that edits
+   the kernel can then see that its change made the test compile on the card again.
+
+The same goes for servers: a model server takes its cards when it loads the weights and has
+them until it exits, however idle it is. Start it when the measurement is ready to run, stop it
+when the measurement is done.
+
+## Jobs that keep cards for a long time
+
+A job that needs several cards for ten or twenty minutes (a model server under a replay) is
+served like any other: it takes free cards, waits for the rest, and keeps them until it exits.
+What follows from that:
+
+- Only as many such jobs run at once as fit on the cards (two 4-card servers on 8 cards). A
+  third waits for as long as one of them runs. Whatever starts the server must not give up
+  after a few minutes.
+- While a job waits for its last cards it keeps the ones it has, and jobs that hold nothing are
+  not let on. Machines with jobs of one size share well; mixing single-card jobs with jobs that
+  need all cards costs both sides (see [Running, stopping and upgrading](operations.md), "How
+  many agents fit on one machine").
+- What is shared is the time in which an agent thinks, edits and compiles. If the agents'
+  servers are up most of the time, there is little to share and each agent mostly waits for the
+  other.
+- Cards are exclusive, CPUs and memory bandwidth are not. Timing of a kernel on the card was
+  the same alone and shared in every test here; latency of a whole server also depends on the
+  host, which other agents load when they compile. Take numbers that must be exact on a machine
+  that is not shared at that moment.
+- A card of a job that has done nothing for 10 minutes is lent only if the job holds less than
+  10 % of the card's memory. An idle server holds much more and is never lent.
+
+## Seeing how it goes
+
+On the host (the agents do not see this):
+
+- `hotdesk status`: who is on which card and for how long, who waits behind whom.
+- `hotdesk load`: the share of their time the agents spent waiting over the last minutes. Under
+  5 % there is room for more agents, between 5 and 10 % the machine is full, over 10 % there are
+  too many ([Running, stopping and upgrading](operations.md)).
+
+If a job waits although cards look free, look at `hotdesk status` first: a card may belong to a
+multi-card job that is still collecting its cards, to a crashed job whose dump is being written,
+or to a container HotDesk does not manage. The known limits are listed in [limits](limits.md).

@@ -81,3 +81,57 @@ core and 45 MB of memory for its three processes together (7 % and 33 MB on the 
 process; laying the view into a container takes 0.04 s; after the viewer is killed the dead views
 are out within 0.1 s; while a view is renewed, a program about to read the card list waits at
 the gate for 1.1 s at most.
+
+## A test that keeps its card briefly: what it is worth
+
+Measured on two real kernel-optimization tasks whose tests were reordered as
+[Putting a task under HotDesk](agents.md) describes. Both use a JIT (FlyDSL) that traces a kernel
+in every new process before it can look it up in its compile cache.
+
+**A single-card test** (MI308X machine, the test alone on the machine; seconds from HotDesk's
+event log):
+
+| | as written: kernel just changed | as written: kernel unchanged | reordered: kernel just changed | reordered: kernel unchanged |
+|---|---|---|---|---|
+| before it takes the card | 7 | 8 | 154 | 79 |
+| **on the card** | **147** | **74** | **11** | **11** |
+| the whole test | 154 | 81 | 164 | 90 |
+| score (speed-up the test reports) | 2.3212 | 2.3258 | 2.3203 | 2.3214 |
+| card order decided before the card is taken | 3.5 s | 3.5 s | 0.1 s | 0.1 s |
+
+Where the 74 s on the card went: about 50 s for the first call of each kernel (trace, load), 11 s
+reading inputs from disk, 5 s for the weights, 4 s timing, 3 s checking. After a kernel change
+another 75 s of code generation. Reordered, the test holds the card for the last three.
+
+**Real agents on that test** (8 Claude Code sessions optimizing the kernel plus 4 scripted
+sessions on 8 cards, 45 minutes each time; the agents' own diagnostic scripts use the cards too):
+
+| | test as written | compile in a separate process first | all preparation in the test process |
+|---|---|---|---|
+| test commands per agent and hour | 21.5 | 15.7 | 20.8 |
+| share of its time an agent waits for a card (mean; least - most) | 13.3 % (4.8 - 24.7) | 4.4 % (0 - 12.4) | 0.5 % (0 - 3.8) |
+| one test command: on the card (mean) | 88 s | 78 s | 9 s |
+| one test command: from request to result (mean) | 127 s | 224 s | 140 s |
+| cards taken (all 12 sessions) | 83 % | 59 % | 32 % |
+| kernels compiled with the card held (counted by the test) | not counted | 1 in 86 tests | 0 in 121 tests |
+
+The middle column is the lesson: compiling in a separate process took the code generation off the
+card, but the trace was now done twice and every edit of the kernel started those processes
+again - the agents waited less for cards and much longer for their results. It also still
+started the GPU runtime at import time, two minutes before the card was used: of its 23 jobs
+that waited more than a second, 16 had been given their card order 57 to 211 s before they came
+for the card. In the last column 3 jobs waited at all, and those three were scripts of the
+agents that started the runtime early.
+
+**A test that needs all 8 cards** (MI300X machine, alone; it runs in 5 phases of 8 processes
+each, 9 phases when it also times):
+
+| | as written, kernel just changed | reordered, kernel just changed | reordered, kernel unchanged | reordered, with timing |
+|---|---|---|---|---|
+| the 8 cards taken | 69 s | 33 s | 42 s | 59 s |
+| the whole test | 192 s | 187 s | 175 s | 278 s |
+| kernels compiled with the cards held | 8 | 0 | 0 | 0 |
+
+All 15 checks of that test pass either way; the timed result is the same (1.145 and 1.148 in
+two runs). The gain is smaller than for the single-card test because its phases mostly compute
+while they hold the cards.

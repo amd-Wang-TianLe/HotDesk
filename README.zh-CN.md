@@ -117,6 +117,7 @@ card  state         for  job
 两个程序都写的是“第 0 张卡”，但落在了两张不同的卡上；卡都占满之后，再来的任务会出现在末尾的 `waiting:` 一栏里，轮到了自动继续。
 
 `hotdesk load` 看的不是这一刻，而是最近几分钟：卡有多少时间被占着、各个 agent 有百分之几的时间在等卡。这台服务器还能不能再加一个 agent，看这两个数（[docs/zh-CN/operations.md](docs/zh-CN/operations.md)）。
+一台机器能放多少个 agent，主要取决于它们的每次测试占卡多久。任务从把第一样东西放上卡起就占着这张卡，直到退出，所以测试应该先编译、读文件、做好准备再上卡：怎么写、要告诉 agent 什么，见 [docs/zh-CN/agents.md](docs/zh-CN/agents.md)。
 
 ### 停掉
 
@@ -143,6 +144,7 @@ docker stop -t 30 hotdesk && docker rm hotdesk    # 方式一（用 stop，不�
 | 它是怎么做到的（三个进程、门设在哪、那层只读视图） | [docs/zh-CN/how-it-works.md](docs/zh-CN/how-it-works.md) |
 | 规则细节：什么算一个任务、怎么分卡、查卡看到什么、借卡 | [docs/zh-CN/rules.md](docs/zh-CN/rules.md) |
 | 运行、停止、升级、systemd、某个进程挂了会怎样 | [docs/zh-CN/operations.md](docs/zh-CN/operations.md) |
+| 把任务放到 HotDesk 下面：起容器、要告诉 agent 的话、怎么写只占一小会儿卡的测试 | [docs/zh-CN/agents.md](docs/zh-CN/agents.md) |
 | 可以调的参数 | [docs/zh-CN/configuration.md](docs/zh-CN/configuration.md) |
 | 容器里能察觉到什么、已知的限制 | [docs/zh-CN/limits.md](docs/zh-CN/limits.md) |
 | 测了什么、结果和实测数字 | [docs/zh-CN/testing.md](docs/zh-CN/testing.md) |
