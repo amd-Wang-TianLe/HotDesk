@@ -37,6 +37,9 @@ not coordinate with anybody:
   inputs), start one GPU command at a time, and never leave a process sitting on a card (a
   server you no longer need, an interactive shell, a sleep). Stop servers as soon as the
   measurement is done.
+- Give every GPU command a time limit (`timeout 600 python3 test.py`, or the test's own limit).
+  A program that hangs on a card - a kernel that waits for something that never comes - keeps
+  its cards until it is killed, and everybody queued behind it waits that long.
 - Queries (rocm-smi, amd-smi, torch.cuda.mem_get_info, ...) show your own use only. A card that
   looks idle may be busy with somebody else's job; do not conclude anything from it.
 - Do not use `docker run --privileged`, and do not stop or signal processes that are not yours.
@@ -116,6 +119,11 @@ What follows from that:
   that is not shared at that moment.
 - A card of a job that has done nothing for 10 minutes is lent only if the job holds less than
   10 % of the card's memory. An idle server holds much more and is never lent.
+- HotDesk cannot tell a job that computes from a job that spins. In one run with three real
+  agents whose tests need all 8 cards, one agent's edited kernel dead-locked on the cards for
+  six minutes before its command was killed; the two others waited for exactly that long. The
+  test's own time limit was 90 minutes. On a shared machine every GPU command needs a limit
+  that fits its normal length.
 
 ## Seeing how it goes
 

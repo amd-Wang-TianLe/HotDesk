@@ -135,3 +135,11 @@ each, 9 phases when it also times):
 All 15 checks of that test pass either way; the timed result is the same (1.145 and 1.148 in
 two runs). The gain is smaller than for the single-card test because its phases mostly compute
 while they hold the cards.
+
+Three real agents on that test (50 minutes, one machine with 8 cards) before and after: each
+test held the 8 cards for about 80 s before and 57 s after, an agent had the cards 22 % of its
+time before and 13 % after, and none of 19 tests compiled or traced a kernel with the cards
+held. The agents waited 9.6 / 5.8 / 9.7 % of their time before and 1.7 / 6.6 / 5.6 % after -
+not counting six minutes in which one agent's own edited kernel dead-locked on the cards and
+the two others waited behind it (with those: 1.7 / 18.4 / 16.9 %). A hung job keeps its cards
+until it is killed; see [Putting a task under HotDesk](agents.md) on time limits.
