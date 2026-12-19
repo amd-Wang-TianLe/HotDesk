@@ -190,5 +190,8 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
 - `README*.md` is for users: what it is in a few lines, the picture, the quick start. Details go
   to `docs/` (English) and `docs/zh-CN/` (Chinese); keep the two languages in step.
 - The README picture is generated: edit `tools/make_diagram.py`, run it, commit the SVGs.
+- The chart at the top of the README (what sharing one machine buys) and the table under it are generated too:
+  `tools/make_sharing_chart.py` reads `docs/data/sharing.json` (numbers from real use; sessions are named A, B, ... there,
+  no machine or project names) and rewrites the block between the `sharing` markers in both READMEs. Do not edit that block by hand.
 - Numbers quoted in `docs/testing.md` come from result files of a real run; update them from a
   run, do not estimate.

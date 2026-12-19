@@ -6,6 +6,25 @@ the programs they run stay as they are - containers are started with one extra o
 
 [中文](README.zh-CN.md)
 
+<!-- sharing:begin (written by tools/make_sharing_chart.py) -->
+![What sharing one machine buys: the cards are used more, the jobs take slightly longer](docs/img/sharing.svg)
+
+Measured in real use (2026-12-18 / 12-19, one server with 8 x MI300X, 9.4 hours): 4 sessions optimising LLM inference -
+model servers on four cards, kernel tests on one to eight - ran 162 GPU jobs through one HotDesk (A: 51 jobs; B: 4 jobs; C: 32 jobs; D: 75 jobs).
+
+| sessions sharing the machine | cards in a job's hands (share of the time) | jobs take longer by |
+|---|---|---|
+| 1 (a machine each) | 9 % (2-14 %) | 0 % |
+| 2 | 18 % (8-27 %) | 1.1 % (0.0-4.2 %) |
+| 3 | 27 % (21-34 %) | 2.7 % (0.0-7.4 %) |
+| 4 (as it ran) | 37 %, measured 36 % | 4.0 %, measured 3.5 % |
+
+"Takes longer" is the time jobs waited for a card as a share of the time they ran. Each row replays the jobs the sessions
+really ran, for every choice of that many sessions (mean, lowest-highest); the last row is checked against what was
+measured. 3 of the 162 jobs waited at all, the longest 7 minutes. How full a machine may get:
+[Running, stopping and upgrading](docs/operations.md).
+<!-- sharing:end -->
+
 - **The problem**: several agents (Claude Code, Codex, Gemini CLI, or a home-made workflow) write
   scripts, compile and run on GPUs on the same machine. If all of them use "card 0" they get in
   each other's way and the timings are useless; with one fixed card each, the cards sit idle
