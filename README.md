@@ -13,7 +13,7 @@ the programs they run stay as they are - containers are started with one extra o
 
 **What sharing changes.** Measured in real use (2026-12-18 / 12-20): 5 agents shared one server through HotDesk for 48 hours and ran 3,697 GPU jobs.
 
-![Several agents sharing one server: cards in use, time lost waiting, how long a GPU job waits, jobs per hour](docs/img/sharing.svg)
+![Several agents sharing one server: cards in use, and the working time an agent loses waiting for a card](docs/img/sharing.svg)
 
 **Advice: 3 to 4 agents on one 8-card server.**
 

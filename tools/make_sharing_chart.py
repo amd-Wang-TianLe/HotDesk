@@ -44,14 +44,11 @@ T = {
         p1="Cards in a job's hands, and computing", p1_sub="share of the time, all 8 cards", held="in a job's hands", comp="computing",
         p2="Working time an agent loses waiting for a card", p2_sub="waiting ÷ (working + waiting)",
         advise=f"advised: {OK0}-{OK1}", full="full", crowded="too many",
-        p3="A GPU job waits for its cards", p3_sub="seconds, average over all GPU jobs",
-        p4="GPU jobs done on the machine", p4_sub="per hour",
         x="agents sharing the machine  (1 = a machine each)",
-        cap=f"All {K} together, measured: cards in a job's hands {A['cards_held_pct']:.0f} % of the time, a GPU job waited {A['wait_per_job_s']:.0f} s on average, "
-            f"the agents lost {A['time_lost_pct']:.1f} % of their working time.",
+        cap=f"All {K} together, measured: cards in a job's hands {A['cards_held_pct']:.0f} % of the time, the agents lost {A['time_lost_pct']:.1f} % of their working time.",
         aria1="Two bars: an agent alone spends {a:.0f} percent of its working time thinking, {b:.0f} percent in commands that need no card and {c:.0f} percent with a job on a card; "
               "the cards of its server compute {d:.0f} percent of the time and are idle {e:.0f} percent",
-        aria2="Four line charts against the number of agents sharing one machine, 1 to {n}: cards in a job's hands {a:.0f} to {b:.0f} percent, "
+        aria2="Two line charts against the number of agents sharing one machine, 1 to {n}: cards in a job's hands {a:.0f} to {b:.0f} percent, "
               "working time lost {c:.1f} to {d:.1f} percent; advised {o}-{p} agents"),
     "zh-CN": dict(
         t1="一个 agent 独占一台 8 卡服务器时",
@@ -68,12 +65,10 @@ T = {
         p1="显卡被任务占着的时间，和真正在算的时间", p1_sub="占全部时间的比例，8 张卡平均", held="被任务占着", comp="真正在算",
         p2="agent 因为等卡多花的时间", p2_sub="等卡 ÷（干活 + 等卡）",
         advise=f"建议：{OK0}–{OK1} 个", full="满了", crowded="太挤",
-        p3="一个用卡的任务平均要等多久", p3_sub="秒，全部用卡的任务平均",
-        p4="这台机器每小时跑完的用卡任务", p4_sub="个 / 小时",
         x="共用这台机器的 agent 数（1 = 每个 agent 独占一台）",
-        cap=f"{K} 个一起用时的实测：显卡被任务占着 {A['cards_held_pct']:.0f}% 的时间，一个用卡的任务平均等 {A['wait_per_job_s']:.0f} 秒，agent 多花了 {A['time_lost_pct']:.1f}% 的时间。",
+        cap=f"{K} 个一起用时的实测：显卡被任务占着 {A['cards_held_pct']:.0f}% 的时间，agent 多花了 {A['time_lost_pct']:.1f}% 的时间。",
         aria1="两条分段条：agent 独占一台服务器时，干活时间里 {a:.0f}% 在思考、{b:.0f}% 在跑不用卡的命令、{c:.0f}% 任务在卡上；它那台服务器的显卡 {d:.0f}% 的时间在算、{e:.0f}% 的时间空着",
-        aria2="四张折线图，横轴是共用一台机器的 agent 数（1 到 {n}）：显卡被占用的时间从 {a:.0f}% 到 {b:.0f}%，agent 多花的时间从 {c:.1f}% 到 {d:.1f}%；建议 {o}–{p} 个"),
+        aria2="两张折线图，横轴是共用一台机器的 agent 数（1 到 {n}）：显卡被占用的时间从 {a:.0f}% 到 {b:.0f}%，agent 多花的时间从 {c:.1f}% 到 {d:.1f}%；建议 {o}–{p} 个"),
 }
 # the first three slots of the palette the other README picture uses (validated as neighbours on both backgrounds;
 # two of them are light on white, so every value is printed next to its mark)
@@ -230,7 +225,6 @@ def draw_sharing(lang):
     t = T[lang]
     pct0 = lambda v: f"{v:.0f}%"
     pct1 = lambda v: (f"{v:.0f}%" if v >= 9.95 else f"{v:.1f}%") if v else "0%"
-    num0 = lambda v: f"{v:.0f}"
     W = 1040
     o = ["", f"<style>{CSS}</style>", "", f'<text class="h" x="28" y="40">{esc(t["t2"])}</text>']
     y = 62
@@ -245,10 +239,7 @@ def draw_sharing(lang):
     ymax = nice_top(max(10.5, 1.1 * max(r["time_lost_pct"]["mean"] for r in ROWS)), steps=(1, 1.2, 1.6, 2, 2.4, 3, 4, 5, 6, 8, 10))
     panel(o, 600, y1, w, h, (("time_lost_pct", "c1", "l1", True),), ymax, t["p2"], t["p2_sub"], pct1, t, zone=True, limits=((5.0, t["full"]), (10.0, t["crowded"])),
           tick=pct0 if ymax % 4 == 0 else pct1)
-    y2 = y1 + h + 104
-    panel(o, 92, y2, w, h, (("wait_per_job_s", "c1", "l1", True),), nice_top(1.15 * max(r["wait_per_job_s"]["mean"] for r in ROWS), steps=(1, 2, 4, 8, 10)), t["p3"], t["p3_sub"], num0, t)
-    panel(o, 600, y2, w, h, (("jobs_per_hour", "c1", "l1", True),), nice_top(1.15 * max(r["jobs_per_hour"]["mean"] for r in ROWS), steps=(1, 1.2, 2, 4, 8, 10)), t["p4"], t["p4_sub"], num0, t)
-    yc = y2 + h + 66
+    yc = y1 + h + 66
     for ln in wrap(t["cap"], W - 64, 12.5):
         o.append(f'<text class="s" x="28" y="{yc}">{esc(ln)}</text>')
         yc += 18
@@ -273,7 +264,7 @@ def block(lang):
             "",
             f"**What sharing changes.** Measured in real use ({PERIOD}): {K} agents shared one server through HotDesk for {D['hours']:.0f} hours and ran {A['jobs']:,} GPU jobs.",
             "",
-            "![Several agents sharing one server: cards in use, time lost waiting, how long a GPU job waits, jobs per hour](docs/img/sharing.svg)",
+            "![Several agents sharing one server: cards in use, and the working time an agent loses waiting for a card](docs/img/sharing.svg)",
             "",
             f"**Advice: {OK0} to {OK1} agents on one 8-card server.**",
             "",
@@ -291,7 +282,7 @@ def block(lang):
         "",
         f"**共用以后。** 真实使用里量的（{PERIOD}）：{K} 个 agent 经 HotDesk 共用一台服务器 {D['hours']:.0f} 小时，跑了 {A['jobs']:,} 个用卡的任务。",
         "",
-        "![几个 agent 共用一台服务器：显卡用了多少、等卡多花多少时间、一个任务等多久、每小时跑多少任务](docs/img/sharing.zh-CN.svg)",
+        "![几个 agent 共用一台服务器：显卡用了多少、agent 因为等卡多花多少时间](docs/img/sharing.zh-CN.svg)",
         "",
         f"**建议：一台 8 卡服务器放 {OK0}–{OK1} 个 agent。**",
         "",
