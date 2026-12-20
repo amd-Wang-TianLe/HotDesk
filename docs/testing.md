@@ -63,14 +63,16 @@ and no stall of their own" (see `hotdesk/selfcheck.py`).
 ¹ 45 checks on the MI300X machine: it has no `strace` on the host, so that one check is skipped.
 
 ² 88 checks since the change of 2026-12-19 (a new part: a job that arrives when every card is busy), 90 since
-2026-12-20 (the part about an 8-card job rewritten: it waits without a card), see below.
+2026-12-20 (the part about an 8-card job rewritten: it waits without a card), 102 since 2026-12-21 (a new
+part: one card reserved), see below.
 
 ³ 11 since 2026-12-20: jobs that need four cards must not be kept behind the one-card jobs that keep arriving.
 
 ⁴ New on 2026-12-20; that version ran on two further MI300X machines, see below.
 
 Totals on these two machines (the version of 2026-12-18): 526 checks on MI308X, 525 on MI300X,
-nothing failed; the version of 2026-12-20: 613 checks on a further MI300X machine, see below. The two
+nothing failed; the version of 2026-12-20: 613 checks on a further MI300X machine, the one of
+2026-12-21: 627 there, see below. The two
 machines differ in more than the cards, which is the point of testing on both:
 
 | | MI308X machine | MI300X machine |
@@ -178,6 +180,36 @@ use cards from its second run on, its helper to only ask; with every card busy t
 answered at once and the script waits at its start). Its ten-minute mixed run (594 commands):
 364 one-card jobs waited at their start for 23 s (half of them; the longest 56 s), 38 two-card
 jobs 29 s (55 s), 10 four-card jobs 26 s (43 s); nothing failed, no deadlock had to be broken.
+
+**The evening after, and one more round (2026-12-21).** In the first 3.5 hours of that version in
+service (662 jobs, 4.5 of the 8 cards with a job on average) the waiting "kept off free cards" fell
+from 4.5 minutes to none and "holding some cards, waiting for the rest" from 10.5 minutes to 1.3;
+against the replay in which every program is known, real waiting was 19 % above it (78 % before).
+Replacing the daemon had a side effect of its own: a server that had taken its four cards 14 s
+earlier then waited 70 s for a `rocminfo` it ran - the new daemon had no card order of the
+running job and took the helper's runtime start for a new 4-card job. Hence two changes: a job
+that is on cards is never held at a runtime start, and `--reserve-cards` (cards that are given to
+nobody: the next machine to be put into service has a card with memory errors). They passed the
+whole suite on the same machine, 14 scenarios, 627 checks: in s12 a job that was on a card when
+the daemon was replaced runs a query helper afterwards, with every card busy, and is answered in
+0.3 s; in s04, with one card reserved, eight one-card jobs use the other seven and the eighth
+starts 0.4 s after the first of them has finished. The ten-minute mixed run (600 commands): 347
+one-card jobs waited at their start for 15 s (half of them; the longest 66 s), 47 two-card jobs
+35 s (89 s), 10 four-card jobs 25 s (101 s); nothing failed. The same version then replaced the
+one in service, with three jobs on the eight cards and two waiting at their start: all three ran
+on to their end, the two went on waiting and got their cards 16 s later.
+
+A third change was in that run at first and was taken out again: "several processes of a job
+are a lower bound when its program took more cards every time" (meant for launchers whose
+workers come up one after another). In s12 a launcher that had started four workers each time
+started three - and waited for a fourth card it never used while two later jobs took the free
+cards (2 of 75 checks failed). Service shows the same mistake in the other direction with the
+rule that is in force: a test that starts eight worker processes of which four use a card
+waited 21 minutes for eight free cards the first time it ran. In 12.5 hours of service, of
+1,583 jobs that waited at their start 1,519 waited for exactly the cards they then used; 35
+waited for more (53 minutes in all) and 29 for fewer (26 minutes, and 29 more at the gate with
+some of their cards in hand). How many cards a job needs is still a guess made from what can be
+seen at its first runtime start.
 
 The version before also passed the whole suite (526 checks) on a third MI300X machine (Linux
 6.9 without `CONFIG_PROC_CHILDREN`, Docker 29.1, systemd-coredump) before it was put into
