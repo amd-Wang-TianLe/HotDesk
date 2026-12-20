@@ -7,22 +7,35 @@ the programs they run stay as they are - containers are started with one extra o
 [中文](README.zh-CN.md)
 
 <!-- sharing:begin (written by tools/make_sharing_chart.py) -->
-![What sharing one machine buys: the cards are used more, the jobs take slightly longer](docs/img/sharing.svg)
+![What sharing one machine buys: an agent needs a card for an eighth of its working time, so several teams fit on one machine](docs/img/sharing.svg)
 
-Measured in real use (2026-12-18 / 12-19, one server with 8 x MI300X, 9.4 hours): 4 sessions optimising LLM inference -
-model servers on four cards, kernel tests on one to eight - ran 162 GPU jobs through one HotDesk (A: 51 jobs; B: 4 jobs; C: 32 jobs; D: 75 jobs).
+Measured in real use (2026-12-18 / 12-20, one server with 8 x MI300X, 48 hours): 5 agent teams, each optimising the inference kernels of one
+large model - 111 agents over the two days (60 sessions and 51 sub-agents, about 10 at work at any moment) - ran 3,697 GPU jobs
+on 1 to 8 cards through one HotDesk.
 
-| sessions sharing the machine | cards in a job's hands (share of the time) | jobs take longer by |
+**An agent needs a card for about an eighth of its working time.** Without sharing it keeps its cards for all of it.
+
+| where the agents' working time went | hours | share |
 |---|---|---|
-| 1 (a machine each) | 9 % (2-14 %) | 0 % |
-| 2 | 18 % (8-27 %) | 1.1 % (0.0-4.2 %) |
-| 3 | 27 % (21-34 %) | 2.7 % (0.0-7.4 %) |
-| 4 (as it ran) | 37 %, measured 36 % | 4.0 %, measured 3.5 % |
+| the model thinking and writing | 298 | 65 % |
+| commands that need no card: compiling, building, editing, moving files | 82 | 18 % |
+| a job of theirs on a card (the card computes for 43 % of that) | 61 | 13 % |
+| waiting for a card | 19 | 4 % |
 
-"Takes longer" is the time jobs waited for a card as a share of the time they ran. Each row replays the jobs the sessions
-really ran, for every choice of that many sessions (mean, lowest-highest); the last row is checked against what was
-measured. 3 of the 162 jobs waited at all, the longest 7 minutes. How full a machine may get:
-[Running, stopping and upgrading](docs/operations.md).
+**So several teams fit on one machine**, and each pays a few percent of its time:
+
+| teams sharing the machine | cards in a job's hands | cards computing | a GPU job waits on average | working time the agents lose waiting |
+|---|---|---|---|---|
+| 1 (a machine each) | 14 % (3-31 %) | 6 % (0-16 %) | 1 s (0-6 s) | 0.4 % (0.0-2.1 %) |
+| 2 | 22 % (7-43 %) | 9 % (1-19 %) | 4 s (0-17 s) | 1.1 % (0.0-4.5 %) |
+| 3 | 31 % (18-42 %) | 13 % (4-19 %) | 8 s (0-21 s) | 2.0 % (0.1-4.8 %) |
+| 4 | 40 % (28-46 %) | 17 % (9-20 %) | 14 s (3-22 s) | 3.2 % (0.5-5.3 %) |
+| 5 (as it ran) | 48 %, measured 51 % | 20 % | 24 s, measured 19 s | 5.3 %, measured 4.2 % |
+
+Each row replays the GPU jobs the teams really ran, for every choice of that many teams, through the rules of the HotDesk version
+in service (mean, lowest-highest); the last row is set against what was measured. In the team with the most detailed records
+compiling and other card-less commands took 10 % of the agents' time and their jobs were on cards for 14 %.
+How this was measured and the numbers per team: [What sharing buys](docs/benefit.md).
 <!-- sharing:end -->
 
 - **The problem**: several agents (Claude Code, Codex, Gemini CLI, or a home-made workflow) write
@@ -201,6 +214,7 @@ docker stop -t 30 hotdesk && docker rm hotdesk    # way one (stop, not rm -f: it
 | Putting a task under HotDesk: starting the containers, what to tell the agents, tests that keep a card briefly | [docs/agents.md](docs/agents.md) |
 | Options | [docs/configuration.md](docs/configuration.md) |
 | What a container can notice; known limits | [docs/limits.md](docs/limits.md) |
+| What sharing one machine buys: where the agents' time goes, one to five teams on one machine (measured in real use) | [docs/benefit.md](docs/benefit.md) |
 | What was tested, results and measured numbers | [docs/testing.md](docs/testing.md) |
 | What supporting another device (NVIDIA, NPU) takes | [docs/devices.md](docs/devices.md) |
 | Before changing code in this repository (for developers and agents) | [CLAUDE.md](CLAUDE.md) |

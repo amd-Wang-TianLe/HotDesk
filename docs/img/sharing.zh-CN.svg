@@ -1,69 +1,107 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 428" width="1040" height="428" role="img" aria-label="折线图：1 到 4 个会话共用一台机器时，显卡被占用的时间从 9% 升到 37%，任务被拖长 0.0% 到 4.0%">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 586" width="1040" height="586" role="img" aria-label="图：agent 的干活时间里 65% 在思考、13% 任务在卡上；1 到 5 个团队共用一台机器时，显卡被占用的时间从 14% 升到 48%，agent 因为等卡损失 0.4% 到 5.3% 的时间">
 <style>
-:root{--bg:#ffffff;--ink:#1f2328;--muted:#59636e;--line:#d1d9e0;--grid:#e6eaef;--s1:#257de0}
-@media (prefers-color-scheme: dark){:root{--bg:#0d1117;--ink:#f0f6fc;--muted:#9198a1;--line:#3d444d;--grid:#262c36;--s1:#338ced}}
+:root{--bg:#ffffff;--ink:#1f2328;--muted:#59636e;--line:#d1d9e0;--grid:#e6eaef;--s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600}
+@media (prefers-color-scheme: dark){:root{--bg:#0d1117;--ink:#f0f6fc;--muted:#9198a1;--line:#3d444d;--grid:#262c36;--s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05}}
 text{font-family:-apple-system,"Segoe UI","Noto Sans","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:var(--ink);font-size:13px}
 .h{font-weight:650;font-size:16px}.p{font-weight:650;font-size:14px}.s{fill:var(--muted);font-size:12.5px}.v{font-weight:650;font-size:13px}
 .outer{fill:var(--bg);stroke:var(--line);stroke-width:1.5}.grid{stroke:var(--grid);stroke-width:1}.axis{stroke:var(--line);stroke-width:1.2}
-.band{fill:var(--s1);opacity:.16}.ln{fill:none;stroke:var(--s1);stroke-width:2;stroke-linejoin:round}.dot{fill:var(--s1);stroke:var(--bg);stroke-width:2}
+.band{fill:var(--s1);opacity:.16}.ln{fill:none;stroke-width:2;stroke-linejoin:round}.dot{stroke:var(--bg);stroke-width:2}
+.c1{fill:var(--s1)}.c2{fill:var(--s2)}.c3{fill:var(--s3)}.c4{fill:var(--s4)}.l1{stroke:var(--s1)}.l2{stroke:var(--s2)}
+.note{stroke:var(--muted);stroke-width:1.2;fill:none}
 </style>
-<rect class="outer" x="8" y="8" width="1024" height="412" rx="14"/>
-<text class="h" x="28" y="40">几个会话共用一台机器，换来什么</text>
-<text class="s" x="28" y="62">真实使用，2026-12-18 / 12-19：4 个会话在一台服务器（8 x MI300X）上经同一个 HotDesk 跑了 162 个用卡的任务，共 9.4 小时</text>
-<text class="p" x="52" y="100">显卡被任务占着的时间</text>
-<text class="s" x="52" y="118">占全部时间的比例，8 张卡平均</text>
-<line class="axis" x1="96" y1="324.0" x2="496" y2="324.0"/>
-<text class="s" x="88" y="328.0" text-anchor="end">0%</text>
-<line class="grid" x1="96" y1="276.5" x2="496" y2="276.5"/>
-<text class="s" x="88" y="280.5" text-anchor="end">25%</text>
-<line class="grid" x1="96" y1="229.0" x2="496" y2="229.0"/>
-<text class="s" x="88" y="233.0" text-anchor="end">50%</text>
-<line class="grid" x1="96" y1="181.5" x2="496" y2="181.5"/>
-<text class="s" x="88" y="185.5" text-anchor="end">75%</text>
-<line class="grid" x1="96" y1="134.0" x2="496" y2="134.0"/>
-<text class="s" x="88" y="138.0" text-anchor="end">100%</text>
-<path class="band" d="M132.0,298.1 L241.3,272.5 L350.7,259.4 L460.0,254.4 L460.0,254.4 L350.7,283.2 L241.3,308.9 L132.0,321.1 Z"/>
-<path class="ln" d="M132.0,307.3 L241.3,290.3 L350.7,272.7 L460.0,254.4"/>
-<circle class="dot" cx="132.0" cy="307.3" r="5"/>
-<text class="v" x="132.0" y="295.3" text-anchor="middle">9%</text>
-<text x="132.0" y="344" text-anchor="middle">1</text>
-<circle class="dot" cx="241.3" cy="290.3" r="5"/>
-<text class="v" x="241.3" y="278.3" text-anchor="middle">18%</text>
-<text x="241.3" y="344" text-anchor="middle">2</text>
-<circle class="dot" cx="350.7" cy="272.7" r="5"/>
-<text class="v" x="350.7" y="260.7" text-anchor="middle">27%</text>
-<text x="350.7" y="344" text-anchor="middle">3</text>
-<circle class="dot" cx="460.0" cy="254.4" r="5"/>
-<text class="v" x="460.0" y="242.4" text-anchor="middle">37%</text>
-<text x="460.0" y="344" text-anchor="middle">4</text>
-<text class="s" x="296" y="364" text-anchor="middle">共用这台机器的会话数　·　1 = 每个会话独占一台</text>
-<text class="p" x="556" y="100">任务被拖长了多少</text>
-<text class="s" x="556" y="118">等卡的时间 ÷ 在卡上运行的时间</text>
-<line class="axis" x1="600" y1="324.0" x2="1000" y2="324.0"/>
-<text class="s" x="592" y="328.0" text-anchor="end">0%</text>
-<line class="grid" x1="600" y1="276.5" x2="1000" y2="276.5"/>
-<text class="s" x="592" y="280.5" text-anchor="end">2.5%</text>
-<line class="grid" x1="600" y1="229.0" x2="1000" y2="229.0"/>
-<text class="s" x="592" y="233.0" text-anchor="end">5.0%</text>
-<line class="grid" x1="600" y1="181.5" x2="1000" y2="181.5"/>
-<text class="s" x="592" y="185.5" text-anchor="end">7.5%</text>
-<line class="grid" x1="600" y1="134.0" x2="1000" y2="134.0"/>
-<text class="s" x="592" y="138.0" text-anchor="end">10.0%</text>
-<path class="band" d="M636.0,324.0 L745.3,244.4 L854.7,183.6 L964.0,248.4 L964.0,248.4 L854.7,324.0 L745.3,324.0 L636.0,324.0 Z"/>
-<path class="ln" d="M636.0,324.0 L745.3,302.1 L854.7,273.1 L964.0,248.4"/>
-<circle class="dot" cx="636.0" cy="324.0" r="5"/>
-<text class="v" x="636.0" y="312.0" text-anchor="middle">0%</text>
-<text x="636.0" y="344" text-anchor="middle">1</text>
-<circle class="dot" cx="745.3" cy="302.1" r="5"/>
-<text class="v" x="745.3" y="290.1" text-anchor="middle">1.1%</text>
-<text x="745.3" y="344" text-anchor="middle">2</text>
-<circle class="dot" cx="854.7" cy="273.1" r="5"/>
-<text class="v" x="854.7" y="261.1" text-anchor="middle">2.7%</text>
-<text x="854.7" y="344" text-anchor="middle">3</text>
-<circle class="dot" cx="964.0" cy="248.4" r="5"/>
-<text class="v" x="964.0" y="236.4" text-anchor="middle">4.0%</text>
-<text x="964.0" y="344" text-anchor="middle">4</text>
-<text class="s" x="800" y="364" text-anchor="middle">共用这台机器的会话数　·　1 = 每个会话独占一台</text>
-<text class="s" x="28" y="396">每个点：把各会话真实跑过的任务按原样叠到一台机器上重放，取这么多个会话的每一种组合（线是平均，色带是最低到最高的组合）。</text>
-<text class="s" x="28" y="414">4 个会话一起用时的实测：显卡被占 36% 的时间，任务被拖长 3.5%；162 个任务里只有 3 个等过卡，最长等了 7 分钟。</text>
+<rect class="outer" x="8" y="8" width="1024" height="570" rx="14"/>
+<text class="h" x="28" y="40">几个 agent 团队共用一台机器，换来什么</text>
+<text class="s" x="28" y="62">真实使用，2026-12-18 / 12-20：5 个 agent 团队（共 111 个 agent）在一台服务器（8 x MI300X）上经同一个 HotDesk 跑了 3,697 个用卡的任务，共 48 小时</text>
+<text class="p" x="28" y="104">agent 干活的时间花在哪</text>
+<text class="s" x="28" y="122">一共 461 小时的活：模型在生成的时间，加上命令在跑的时间</text>
+<rect class="c1" x="28.0" y="150" width="633.7" height="26" rx="4"/>
+<rect class="c2" x="663.7" y="150" width="174.1" height="26" rx="4"/>
+<rect class="c3" x="839.8" y="150" width="129.1" height="26" rx="4"/>
+<rect class="c4" x="970.9" y="150" width="41.1" height="26" rx="4"/>
+<path class="note" d="M839.8,145 v-6 h129.1 v6"/>
+<text class="v" x="904.4" y="133" text-anchor="middle">只有这一段需要显卡</text>
+<rect class="c1" x="28.0" y="189" width="11" height="11" rx="2"/>
+<text x="44.0" y="199">模型在想、在写  <tspan class="v">65%</tspan></text>
+<rect class="c2" x="343.1" y="189" width="11" height="11" rx="2"/>
+<text x="359.1" y="199">跑不用卡的命令  <tspan class="v">18%</tspan></text>
+<rect class="c3" x="658.3" y="189" width="11" height="11" rx="2"/>
+<text x="674.3" y="199">任务在卡上  <tspan class="v">13%</tspan></text>
+<rect class="c4" x="947.4" y="189" width="11" height="11" rx="2"/>
+<text x="963.4" y="199">等卡  <tspan class="v">4%</tspan></text>
+<text class="p" x="52" y="256">显卡被任务占着的时间，和真正在算的时间</text>
+<text class="s" x="52" y="274">占全部时间的比例，8 张卡平均</text>
+<text class="s" x="446.0" y="274">真正在算</text>
+<circle class="c2" cx="437.0" cy="270" r="4.5"/>
+<text class="s" x="353.5" y="274">被任务占着</text>
+<circle class="c1" cx="344.5" cy="270" r="4.5"/>
+<line class="axis" x1="96" y1="470.0" x2="496" y2="470.0"/>
+<text class="s" x="88" y="474.0" text-anchor="end">0%</text>
+<line class="grid" x1="96" y1="425.0" x2="496" y2="425.0"/>
+<text class="s" x="88" y="429.0" text-anchor="end">15%</text>
+<line class="grid" x1="96" y1="380.0" x2="496" y2="380.0"/>
+<text class="s" x="88" y="384.0" text-anchor="end">30%</text>
+<line class="grid" x1="96" y1="335.0" x2="496" y2="335.0"/>
+<text class="s" x="88" y="339.0" text-anchor="end">45%</text>
+<line class="grid" x1="96" y1="290.0" x2="496" y2="290.0"/>
+<text class="s" x="88" y="294.0" text-anchor="end">60%</text>
+<path class="ln l1" d="M132.0,428.3 L214.0,404.3 L296.0,377.3 L378.0,350.0 L460.0,326.0"/>
+<circle class="dot c1" cx="132.0" cy="428.3" r="5"/>
+<text class="v" x="132.0" y="416.3" text-anchor="middle">14%</text>
+<circle class="dot c1" cx="214.0" cy="404.3" r="5"/>
+<text class="v" x="214.0" y="392.3" text-anchor="middle">22%</text>
+<circle class="dot c1" cx="296.0" cy="377.3" r="5"/>
+<text class="v" x="296.0" y="365.3" text-anchor="middle">31%</text>
+<circle class="dot c1" cx="378.0" cy="350.0" r="5"/>
+<text class="v" x="378.0" y="338.0" text-anchor="middle">40%</text>
+<circle class="dot c1" cx="460.0" cy="326.0" r="5"/>
+<text class="v" x="460.0" y="314.0" text-anchor="middle">48%</text>
+<path class="ln l2" d="M132.0,453.2 L214.0,442.7 L296.0,431.6 L378.0,420.2 L460.0,410.3"/>
+<circle class="dot c2" cx="132.0" cy="453.2" r="5"/>
+<text class="v" x="141.0" y="468.2">6%</text>
+<circle class="dot c2" cx="214.0" cy="442.7" r="5"/>
+<text class="v" x="223.0" y="457.7">9%</text>
+<circle class="dot c2" cx="296.0" cy="431.6" r="5"/>
+<text class="v" x="305.0" y="446.6">13%</text>
+<circle class="dot c2" cx="378.0" cy="420.2" r="5"/>
+<text class="v" x="387.0" y="435.2">17%</text>
+<circle class="dot c2" cx="460.0" cy="410.3" r="5"/>
+<text class="v" x="469.0" y="425.3">20%</text>
+<text x="132.0" y="490" text-anchor="middle">1</text>
+<text x="214.0" y="490" text-anchor="middle">2</text>
+<text x="296.0" y="490" text-anchor="middle">3</text>
+<text x="378.0" y="490" text-anchor="middle">4</text>
+<text x="460.0" y="490" text-anchor="middle">5</text>
+<text class="s" x="296" y="510" text-anchor="middle">共用这台机器的团队数　·　1 = 每个团队独占一台</text>
+<text class="p" x="556" y="256">agent 因为等卡损失的干活时间</text>
+<text class="s" x="556" y="274">等卡 ÷（干活 + 等卡），各团队全部 agent 合计</text>
+<line class="axis" x1="600" y1="470.0" x2="1000" y2="470.0"/>
+<text class="s" x="592" y="474.0" text-anchor="end">0%</text>
+<line class="grid" x1="600" y1="425.0" x2="1000" y2="425.0"/>
+<text class="s" x="592" y="429.0" text-anchor="end">2.5%</text>
+<line class="grid" x1="600" y1="380.0" x2="1000" y2="380.0"/>
+<text class="s" x="592" y="384.0" text-anchor="end">5.0%</text>
+<line class="grid" x1="600" y1="335.0" x2="1000" y2="335.0"/>
+<text class="s" x="592" y="339.0" text-anchor="end">7.5%</text>
+<line class="grid" x1="600" y1="290.0" x2="1000" y2="290.0"/>
+<text class="s" x="592" y="294.0" text-anchor="end">10.0%</text>
+<path class="band" d="M636.0,432.2 L718.0,389.0 L800.0,383.6 L882.0,374.6 L964.0,374.6 L964.0,374.6 L882.0,461.0 L800.0,468.2 L718.0,470.0 L636.0,470.0 Z"/>
+<path class="ln l1" d="M636.0,462.8 L718.0,450.2 L800.0,434.0 L882.0,412.4 L964.0,374.6"/>
+<circle class="dot c1" cx="636.0" cy="462.8" r="5"/>
+<text class="v" x="636.0" y="450.8" text-anchor="middle">0.4%</text>
+<circle class="dot c1" cx="718.0" cy="450.2" r="5"/>
+<text class="v" x="718.0" y="438.2" text-anchor="middle">1.1%</text>
+<circle class="dot c1" cx="800.0" cy="434.0" r="5"/>
+<text class="v" x="800.0" y="422.0" text-anchor="middle">2.0%</text>
+<circle class="dot c1" cx="882.0" cy="412.4" r="5"/>
+<text class="v" x="882.0" y="400.4" text-anchor="middle">3.2%</text>
+<circle class="dot c1" cx="964.0" cy="374.6" r="5"/>
+<text class="v" x="964.0" y="362.6" text-anchor="middle">5.3%</text>
+<text x="636.0" y="490" text-anchor="middle">1</text>
+<text x="718.0" y="490" text-anchor="middle">2</text>
+<text x="800.0" y="490" text-anchor="middle">3</text>
+<text x="882.0" y="490" text-anchor="middle">4</text>
+<text x="964.0" y="490" text-anchor="middle">5</text>
+<text class="s" x="800" y="510" text-anchor="middle">共用这台机器的团队数　·　1 = 每个团队独占一台</text>
+<text class="s" x="28" y="542">每个点：把各团队真实跑过的用卡任务按 HotDesk 的规则叠到一台机器上重放，取这么多个团队的每一种组合（线是平均，色带是最低到最高的组合）。</text>
+<text class="s" x="28" y="560">5 个团队一起用时的实测：显卡被任务占着 51% 的时间；一个用卡的任务平均等 19 秒；agent 因为等卡损失了 4.2% 的干活时间。</text>
 </svg>

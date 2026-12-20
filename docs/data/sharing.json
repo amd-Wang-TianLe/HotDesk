@@ -1,310 +1,404 @@
 {
- "what": "N real sessions sharing one 8-card machine through HotDesk: the jobs each session really ran, any N of the sessions replayed together under HotDesk's queueing; 'measured' is what happened with all of them on the machine",
+ "what": "Real use of one 8-card server shared through HotDesk by agent teams that optimise LLM inference kernels (one team per model: a main agent, the agents of its parallel lines, their sub-agents). 'time': the agents' own session records (time the model generated, time commands ran) and HotDesk's record (time their jobs were on cards, time they waited). 'rows': the recorded jobs of any n of the tasks replayed together through the rules of the HotDesk version in service, every choice of n tasks, 3 replays each. 'cards_computing_pct': a sampler read the driver's busy percentage of every card each 5 s for the last 38.6 h; each task's share of computing while its jobs had the cards is applied to its card time.",
  "machine": "8 x MI300X",
- "from": "12-18 23:17",
- "to": "12-19 08:38",
  "year": 2026,
- "hours": 9.4,
- "jobs": 162,
- "sessions": [
+ "from": "12-18 23:15",
+ "to": "12-20 23:15",
+ "hours": 48.0,
+ "replays": 93,
+ "tasks": [
   {
    "id": "A",
-   "jobs": 51,
+   "agents": 25,
+   "agent_sessions": 25,
+   "sub_agents": 0,
+   "jobs": 1620,
+   "starts_without_a_card": 1733,
    "jobs_by_cards": {
-    "1": 26,
-    "4": 25
+    "1": 1106,
+    "4": 514
    },
-   "on_cards_min": 185.3,
-   "longest_job_min": 23.2,
-   "cards_held_alone_pct": 14.1
+   "card_hours": 91.1,
+   "job_on_cards_p50_s": 19.8,
+   "cards_held_alone_pct": 23.7,
+   "computing_pct_of_held": 51.5,
+   "thinking_h": 79.5,
+   "commands_h": 57.6,
+   "working_h": 137.1,
+   "jobs_on_cards_h": 30.1,
+   "waited_h": 11.1
   },
   {
    "id": "B",
-   "jobs": 4,
+   "agents": 11,
+   "agent_sessions": 7,
+   "sub_agents": 4,
+   "jobs": 98,
+   "starts_without_a_card": 219,
    "jobs_by_cards": {
-    "1": 2,
-    "4": 2
+    "1": 5,
+    "4": 93
    },
-   "on_cards_min": 236.5,
-   "longest_job_min": 70.7,
-   "cards_held_alone_pct": 13.5
+   "card_hours": 40.6,
+   "job_on_cards_p50_s": 339.4,
+   "cards_held_alone_pct": 10.6,
+   "computing_pct_of_held": 30.4,
+   "thinking_h": 30.9,
+   "commands_h": 14.3,
+   "working_h": 45.2,
+   "jobs_on_cards_h": 9.6,
+   "waited_h": 1.8
   },
   {
    "id": "C",
-   "jobs": 32,
+   "agents": 29,
+   "agent_sessions": 10,
+   "sub_agents": 19,
+   "jobs": 811,
+   "starts_without_a_card": 2747,
    "jobs_by_cards": {
-    "1": 7,
-    "4": 25
+    "1": 361,
+    "4": 450
    },
-   "on_cards_min": 73.0,
-   "longest_job_min": 7.2,
-   "cards_held_alone_pct": 6.3
+   "card_hours": 38.7,
+   "job_on_cards_p50_s": 7.2,
+   "cards_held_alone_pct": 10.1,
+   "computing_pct_of_held": 48.2,
+   "thinking_h": 115.7,
+   "commands_h": 52.8,
+   "working_h": 168.5,
+   "jobs_on_cards_h": 10.4,
+   "waited_h": 2.5
   },
   {
    "id": "D",
-   "jobs": 75,
+   "agents": 23,
+   "agent_sessions": 1,
+   "sub_agents": 22,
+   "jobs": 123,
+   "starts_without_a_card": 80,
    "jobs_by_cards": {
-    "1": 3,
-    "2": 18,
+    "1": 58,
+    "4": 65
+   },
+   "card_hours": 15.3,
+   "job_on_cards_p50_s": 42.0,
+   "cards_held_alone_pct": 4.0,
+   "computing_pct_of_held": 14.2,
+   "thinking_h": 36.9,
+   "commands_h": 13.9,
+   "working_h": 50.8,
+   "jobs_on_cards_h": 4.5,
+   "waited_h": 0.6
+  },
+  {
+   "id": "E",
+   "agents": 23,
+   "agent_sessions": 17,
+   "sub_agents": 6,
+   "jobs": 1045,
+   "starts_without_a_card": 290,
+   "jobs_by_cards": {
+    "1": 623,
+    "2": 368,
     "4": 45,
     "8": 9
    },
-   "on_cards_min": 16.5,
-   "longest_job_min": 0.4,
-   "cards_held_alone_pct": 2.0
+   "card_hours": 10.9,
+   "job_on_cards_p50_s": 13.3,
+   "cards_held_alone_pct": 2.8,
+   "computing_pct_of_held": 14.1,
+   "thinking_h": 35.4,
+   "commands_h": 23.7,
+   "working_h": 59.1,
+   "jobs_on_cards_h": 6.4,
+   "waited_h": 3.2
   }
  ],
- "measured": {
-  "sessions": 4,
-  "prolonged_pct": 3.5,
-  "cards_held_pct": 35.9,
-  "waited_min": 17.9,
-  "ran_min": 511.3,
-  "longest_wait_s": 421,
-  "jobs_that_waited": 3
+ "all": {
+  "tasks": 5,
+  "agents": 111,
+  "agent_sessions": 60,
+  "sub_agents": 51,
+  "agents_working_on_average": 9.6,
+  "jobs": 3697,
+  "starts_without_a_card": 5069,
+  "card_hours": 196.6,
+  "cards_held_pct": 51.2,
+  "sampled_hours": 38.6,
+  "cards_computing_pct_while_sampled": 25.3,
+  "computing_pct_of_held": 43.2,
+  "waited_h": 19.2,
+  "wait_per_job_s": 18.7,
+  "prolonged_pct": 31.6,
+  "time_lost_pct": 4.2
  },
- "rule": "position",
+ "time": {
+  "working_h": 460.7,
+  "thinking_h": 298.4,
+  "commands_h": 162.3,
+  "jobs_on_cards_h": 61.0,
+  "waiting_h": 19.2,
+  "other_commands_h": 82.1,
+  "pct": {
+   "thinking": 64.8,
+   "other_commands": 17.8,
+   "on_cards": 13.2,
+   "waiting": 4.2
+  }
+ },
+ "example": {
+  "task": "A",
+  "hours": 9.4,
+  "from": "12-20 13:58",
+  "to": "12-20 23:20",
+  "agents": 14,
+  "lines": 10,
+  "model_h": 45.2,
+  "tool_h": 34.2,
+  "busy_h": 79.4,
+  "runs": 1107,
+  "runs_without_a_card": 591,
+  "runs_with_cards": 516,
+  "runs_with_cards_by_mode": {
+   "1 card": 377,
+   "4 cards": 139
+  },
+  "without_a_card_h": 7.7,
+  "without_a_card_mean_s": 47.1,
+  "with_cards_h": 18.1,
+  "on_cards_h": 11.2,
+  "waiting_for_cards_h": 5.4,
+  "loading_before_and_after_h": 1.5,
+  "other_commands_h": 8.4,
+  "share_of_busy_pct": {
+   "thinking": 56.9,
+   "commands_without_a_card": 9.7,
+   "on_cards": 14.1,
+   "loading_around_the_card": 1.9,
+   "waiting_for_cards": 6.8,
+   "other_commands": 10.6
+  }
+ },
  "rows": [
   {
    "n": 1,
-   "kind": "real",
-   "choices": 4,
+   "choices": 5,
    "cards_held_pct": {
-    "mean": 8.77,
-    "min": 1.54,
-    "max": 13.61
+    "mean": 13.9,
+    "min": 3.2,
+    "max": 31.2
+   },
+   "cards_computing_pct": {
+    "mean": 5.6,
+    "min": 0.4,
+    "max": 16.0
+   },
+   "time_lost_pct": {
+    "mean": 0.4,
+    "min": 0.0,
+    "max": 2.1
+   },
+   "worst_session_time_lost_pct": {
+    "mean": 0.4,
+    "min": 0.0,
+    "max": 2.1
+   },
+   "wait_per_job_s": {
+    "mean": 1.2,
+    "min": 0.0,
+    "max": 5.9
+   },
+   "jobs_that_waited_pct": {
+    "mean": 3.2,
+    "min": 0.0,
+    "max": 15.7
    },
    "prolonged_pct": {
-    "mean": 0.0,
+    "mean": 1.8,
     "min": 0.0,
-    "max": 0.0
-   },
-   "worst_session_prolonged_pct": {
-    "mean": 0.0,
-    "min": 0.0,
-    "max": 0.0
+    "max": 8.8
    },
    "jobs_per_hour": {
-    "mean": 4.33,
-    "min": 0.43,
-    "max": 8.02
-   },
-   "longest_wait_s": {
-    "mean": 0.0,
-    "min": 0.0,
-    "max": 0.0
+    "mean": 18.9,
+    "min": 3.4,
+    "max": 45.0
    }
   },
   {
    "n": 2,
-   "kind": "real",
-   "choices": 6,
+   "choices": 10,
    "cards_held_pct": {
-    "mean": 17.74,
-    "min": 7.97,
-    "max": 27.1
+    "mean": 21.9,
+    "min": 7.4,
+    "max": 42.9
+   },
+   "cards_computing_pct": {
+    "mean": 9.1,
+    "min": 1.0,
+    "max": 19.4
+   },
+   "time_lost_pct": {
+    "mean": 1.1,
+    "min": 0.0,
+    "max": 4.5
+   },
+   "worst_session_time_lost_pct": {
+    "mean": 1.5,
+    "min": 0.0,
+    "max": 5.7
+   },
+   "wait_per_job_s": {
+    "mean": 4.1,
+    "min": 0.0,
+    "max": 16.9
+   },
+   "jobs_that_waited_pct": {
+    "mean": 7.4,
+    "min": 0.0,
+    "max": 23.1
    },
    "prolonged_pct": {
-    "mean": 1.15,
+    "mean": 6.1,
     "min": 0.0,
-    "max": 4.19
-   },
-   "worst_session_prolonged_pct": {
-    "mean": 9.03,
-    "min": 0.0,
-    "max": 50.43
+    "max": 20.2
    },
    "jobs_per_hour": {
-    "mean": 8.66,
-    "min": 3.85,
-    "max": 13.47
-   },
-   "longest_wait_s": {
-    "mean": 153.93,
-    "min": 0.0,
-    "max": 508.3
+    "mean": 33.5,
+    "min": 4.9,
+    "max": 60.3
    }
   },
   {
    "n": 3,
-   "kind": "real",
-   "choices": 4,
+   "choices": 10,
    "cards_held_pct": {
-    "mean": 26.99,
-    "min": 21.46,
-    "max": 33.99
+    "mean": 30.9,
+    "min": 17.6,
+    "max": 42.0
+   },
+   "cards_computing_pct": {
+    "mean": 12.8,
+    "min": 4.3,
+    "max": 19.2
+   },
+   "time_lost_pct": {
+    "mean": 2.0,
+    "min": 0.1,
+    "max": 4.8
+   },
+   "worst_session_time_lost_pct": {
+    "mean": 3.0,
+    "min": 0.2,
+    "max": 6.6
+   },
+   "wait_per_job_s": {
+    "mean": 8.1,
+    "min": 0.3,
+    "max": 21.1
+   },
+   "jobs_that_waited_pct": {
+    "mean": 12.4,
+    "min": 0.3,
+    "max": 25.3
    },
    "prolonged_pct": {
-    "mean": 2.68,
-    "min": 0.0,
-    "max": 7.39
-   },
-   "worst_session_prolonged_pct": {
-    "mean": 33.51,
-    "min": 0.0,
-    "max": 79.86
+    "mean": 12.6,
+    "min": 0.5,
+    "max": 29.5
    },
    "jobs_per_hour": {
-    "mean": 12.99,
-    "min": 9.3,
-    "max": 16.89
-   },
-   "longest_wait_s": {
-    "mean": 357.96,
-    "min": 0.0,
-    "max": 508.3
+    "mean": 47.7,
+    "min": 22.3,
+    "max": 73.7
    }
   },
   {
    "n": 4,
-   "kind": "real",
-   "choices": 1,
+   "choices": 5,
    "cards_held_pct": {
-    "mean": 36.62,
-    "min": 36.62,
-    "max": 36.62
+    "mean": 40.0,
+    "min": 27.6,
+    "max": 45.8
    },
-   "prolonged_pct": {
-    "mean": 3.98,
-    "min": 3.98,
-    "max": 3.98
+   "cards_computing_pct": {
+    "mean": 16.6,
+    "min": 9.0,
+    "max": 19.8
    },
-   "worst_session_prolonged_pct": {
-    "mean": 79.86,
-    "min": 79.86,
-    "max": 79.86
-   },
-   "jobs_per_hour": {
-    "mean": 17.32,
-    "min": 17.32,
-    "max": 17.32
-   },
-   "longest_wait_s": {
-    "mean": 508.3,
-    "min": 508.3,
-    "max": 508.3
-   }
-  }
- ],
- "rule_soonest_rows": [
-  {
-   "n": 1,
-   "kind": "real",
-   "choices": 4,
-   "cards_held_pct": {
-    "mean": 8.77,
-    "min": 1.54,
-    "max": 13.61
-   },
-   "prolonged_pct": {
-    "mean": 0.0,
-    "min": 0.0,
-    "max": 0.0
-   },
-   "worst_session_prolonged_pct": {
-    "mean": 0.0,
-    "min": 0.0,
-    "max": 0.0
-   },
-   "jobs_per_hour": {
-    "mean": 4.33,
-    "min": 0.43,
-    "max": 8.02
-   },
-   "longest_wait_s": {
-    "mean": 0.0,
-    "min": 0.0,
-    "max": 0.0
-   }
-  },
-  {
-   "n": 2,
-   "kind": "real",
-   "choices": 6,
-   "cards_held_pct": {
-    "mean": 17.73,
-    "min": 7.97,
-    "max": 27.1
-   },
-   "prolonged_pct": {
-    "mean": 1.09,
-    "min": 0.0,
-    "max": 4.19
-   },
-   "worst_session_prolonged_pct": {
-    "mean": 8.94,
-    "min": 0.0,
-    "max": 50.43
-   },
-   "jobs_per_hour": {
-    "mean": 8.66,
-    "min": 3.85,
-    "max": 13.47
-   },
-   "longest_wait_s": {
-    "mean": 144.6,
-    "min": 0.0,
-    "max": 508.3
-   }
-  },
-  {
-   "n": 3,
-   "kind": "real",
-   "choices": 4,
-   "cards_held_pct": {
-    "mean": 26.88,
-    "min": 21.46,
-    "max": 33.93
-   },
-   "prolonged_pct": {
-    "mean": 2.11,
-    "min": 0.0,
+   "time_lost_pct": {
+    "mean": 3.2,
+    "min": 0.5,
     "max": 5.3
    },
-   "worst_session_prolonged_pct": {
-    "mean": 26.22,
-    "min": 0.0,
-    "max": 51.21
+   "worst_session_time_lost_pct": {
+    "mean": 5.3,
+    "min": 1.3,
+    "max": 8.1
+   },
+   "wait_per_job_s": {
+    "mean": 14.0,
+    "min": 3.0,
+    "max": 21.9
+   },
+   "jobs_that_waited_pct": {
+    "mean": 19.0,
+    "min": 2.9,
+    "max": 26.7
+   },
+   "prolonged_pct": {
+    "mean": 22.8,
+    "min": 5.6,
+    "max": 38.2
    },
    "jobs_per_hour": {
-    "mean": 12.99,
-    "min": 9.3,
-    "max": 16.89
-   },
-   "longest_wait_s": {
-    "mean": 343.97,
-    "min": 0.0,
-    "max": 508.3
+    "mean": 61.6,
+    "min": 44.7,
+    "max": 75.8
    }
   },
   {
-   "n": 4,
-   "kind": "real",
+   "n": 5,
    "choices": 1,
    "cards_held_pct": {
-    "mean": 36.23,
-    "min": 36.23,
-    "max": 36.23
+    "mean": 48.0,
+    "min": 48.0,
+    "max": 48.0
+   },
+   "cards_computing_pct": {
+    "mean": 19.9,
+    "min": 19.9,
+    "max": 19.9
+   },
+   "time_lost_pct": {
+    "mean": 5.3,
+    "min": 5.3,
+    "max": 5.3
+   },
+   "worst_session_time_lost_pct": {
+    "mean": 9.0,
+    "min": 9.0,
+    "max": 9.0
+   },
+   "wait_per_job_s": {
+    "mean": 23.9,
+    "min": 23.9,
+    "max": 23.9
+   },
+   "jobs_that_waited_pct": {
+    "mean": 26.1,
+    "min": 26.1,
+    "max": 26.1
    },
    "prolonged_pct": {
-    "mean": 2.85,
-    "min": 2.85,
-    "max": 2.85
-   },
-   "worst_session_prolonged_pct": {
-    "mean": 51.21,
-    "min": 51.21,
-    "max": 51.21
+    "mean": 40.0,
+    "min": 40.0,
+    "max": 40.0
    },
    "jobs_per_hour": {
-    "mean": 17.32,
-    "min": 17.32,
-    "max": 17.32
-   },
-   "longest_wait_s": {
-    "mean": 508.3,
-    "min": 508.3,
-    "max": 508.3
+    "mean": 73.8,
+    "min": 73.8,
+    "max": 73.8
    }
   }
  ]
