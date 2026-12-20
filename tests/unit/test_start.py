@@ -70,11 +70,12 @@ def daemon(n=8, wait=60.0, age=0.0):
 serial = [0]
 
 
-def start(d, pid, program="python3 /x/test.py", procs=1, container="c1"):
-    """A process starts its GPU runtime. Returns (kept waiting?, its call)."""
+def start(d, pid, program="python3 /x/test.py", procs=1, container="c1", own=None):
+    """A process starts its GPU runtime (own: its program, when it is not the job's - a helper, a worker).
+    Returns (kept waiting?, its call)."""
     key = (container, "s", pid - pid % 10)                # processes pid, pid+1 ... of one command share a job
     job = types.SimpleNamespace(key=key, container=container * 6, sig=program + " --run " + str(pid - pid % 10), kind=program,
-                                label=program + " --label J" + str(pid - pid % 10))
+                                own=own or program, label=program + " --label J" + str(pid - pid % 10))
     d.by_pid[pid] = job
     d.jobinfo.setdefault(key, {"container": job.container[:12], "sig": job.sig, "program": program})
     d.looks.setdefault(key, procs - 1)
@@ -160,16 +161,25 @@ check("only the last four times count", d.kinds["python3 /x/a.py"] == [1, 1, 1, 
 d.save_kinds()
 check("the memory of programs is kept in a file next to the status", json.load(open(d.kinds_path)) == {"cards": d.kinds, "lead": d.leads, "took": {}}
       and not d.kinds_dirty)
-check("cards shown to a job stay its cards: 60 s for a program not seen before, twice its loading time (+10 s) for a known one, "
-      "20 s at least, never longer than --promise-s, not at all for one that only asks",
-      d.keep_for(types.SimpleNamespace(kind="python3 /x/never.py"), "unknown") == 60.0
-      and d.keep_for(types.SimpleNamespace(kind="python3 /x/a.py"), "real") == 36.0
-      and d.keep_for(types.SimpleNamespace(kind="python3 -c"), "real") == 20.0
-      and d.keep_for(types.SimpleNamespace(kind="python3 /x/a.py"), "query") == 0.0)
+
+
+def J(kind, container="c" * 12, own=None, sig=None, key=("c", "s", 99)):
+    return types.SimpleNamespace(key=key, container=container, sig=sig or kind + " --x", kind=kind, own=own or kind)
+
+
+check("cards shown to a job stay its cards: twice its loading time (+10 s) for a program known to use cards, 20 s at least, "
+      "60 s when we do not know how long it loads; 15 s for one we cannot tell; never longer than --promise-s; not at all for one that only asks",
+      d.keep_for(J("python3 /x/a.py"), "real") == 36.0 and d.keep_for(J("python3 -c"), "real") == 20.0
+      and d.keep_for(J("python3 /x/never.py"), "real") == 60.0
+      and d.keep_for(J("python3 /x/never.py"), "unknown") == 15.0 and d.keep_for(J("python3 /x/a.py"), "unknown") == 15.0
+      and d.keep_for(J("python3 /x/a.py"), "query") == 0.0)
 d.leads["python3 /x/slow.py"] = [200.0]
 d.cfg.promise_s = 600.0
 check("... a program that loads for minutes is covered when --promise-s allows it",
-      d.keep_for(types.SimpleNamespace(kind="python3 /x/slow.py"), "real") == 410.0)
+      d.keep_for(J("python3 /x/slow.py"), "real") == 410.0)
+d.cfg.promise_s = 5.0
+check("... --promise-s limits the few seconds of a program we cannot tell as well", d.keep_for(J("python3 /x/never.py"), "unknown") == 5.0)
+d.cfg.promise_s = 120.0
 check("the program of a command line", kind_of(["python3", "-u", "/x/a.py", "--n", "3"]) == "python3 /x/a.py"
       and kind_of(["python3", "-m", "pytest", "-q"]) == "python3 -m pytest" and kind_of(["/out/hip_lcg", "--label", "A"]) == "hip_lcg")
 
@@ -193,6 +203,140 @@ d.orders[("c1", "s", 40)]["lead"] = 1.0
 d.runtime_gone(40)
 check("a job that came for its cards is not one that only asked (its order stays while it holds cards)", ("c1", "s", 40) in d.orders
       and d.kinds["python3 /x/test.py"] == [1, 1, 0])
+
+# ---- a helper starts the runtime before the program that runs it (it asks which card model this is) ------------
+import io  # noqa: E402
+
+
+def done(d, pid, cards):
+    """The job of this process took `cards` cards and has left them: what the daemon writes down then."""
+    key = d.by_pid[pid].key
+    d.job_max, d.took, d.ev_file, d.cards_dirty = {key: cards}, {}, io.StringIO(), False
+    Daemon.event(d, "job_done", job=key)
+    d.orders.pop(key, None)
+
+
+d = daemon()
+d.view.call = lambda msg: {}
+CHK, C1 = "python3 /x/chk.py", "c1" * 6
+start(d, 10, CHK, own="rocminfo")                         # the script runs rocminfo first ...
+o = d.orders[("c1", "s", 10)]
+check("an order made for a helper carries both names", o["program"] == CHK + " > rocminfo" and o["seen"] == "unknown" and o["keep"] == 15.0)
+d.runtime_gone(10)                                        # ... which asks and exits
+check("a helper that asked and went is written down as the helper's doing, not as the script's",
+      d.kinds == {C1 + "| " + CHK + " > rocminfo": [0], CHK + " > rocminfo": [0], "> rocminfo": [0]}, str(d.kinds))
+start(d, 11, CHK)                                         # then the script starts its own runtime and uses a card
+done(d, 11, 1)
+check("... and the script as one that uses cards", d.kinds.get(CHK) == [1] and d.kinds.get(C1 + "| " + CHK) == [1]
+      and d.cmds.get((C1, CHK + " --run 10")) == [1], str(d.kinds))
+for n in (20, 30, 40):
+    start(d, n, CHK, own="rocminfo")
+    d.runtime_gone(n)
+    start(d, n + 1, CHK)
+    done(d, n + 1, 1)
+check("run after run the script stays known as using cards, its helper as asking (before 2026-12-20 the script's record read 0, 1, 0, 1: "
+      "never known)", d.kinds[CHK] == [1, 1, 1, 1] and d.known_as(d.by_pid[41]) == "real" and d.known_as(d.by_pid[40]) == "query"
+      and d.kinds["> rocminfo"] == [0, 0, 0, 0])
+check("the same helper under a script never seen: it only asks, as everywhere else",
+      d.known_as(J("python3 /x/brand_new.py", own="rocminfo")) == "query" and d.known_as(J("python3 /x/brand_new.py")) == "unknown")
+d.kinds["python3 /x/known.py"] = [1, 1, 1]
+start(d, 70, "python3 /x/known.py", own="amd-smi")       # a helper not seen anywhere, under a script known to use cards:
+check("(a helper never seen, run by a script that uses cards: taken for the script's doing)", d.orders[("c1", "s", 70)]["seen"] == "real")
+d.runtime_gone(70)
+check("... when it has asked and gone that is written down at once (one early end of a program that uses cards is not: see below)",
+      d.kinds.get("> amd-smi") == [0] and d.kinds["python3 /x/known.py"] == [1, 1, 1]
+      and d.known_as(J("python3 /x/known.py", own="amd-smi", container=C1)) == "query")
+occupy(d, "long", range(8), had=100.0, usual=3700.0)
+h, _ = start(d, 50, CHK, own="rocminfo")
+s2, _ = start(d, 61, CHK)
+check("with every card busy the helper is not kept waiting, the script is", not h and s2
+      and events(d, "start_wait")[-1]["program"] == CHK and d.orders[("c1", "s", 50)]["keep"] == 0.0)
+d = daemon()
+d.view.call = lambda msg: {}
+LAUNCH, WORK = "python3 -m launch", "python3 /x/worker.py"
+start(d, 10, LAUNCH, own=WORK)                            # a worker of a launcher is the first to start the runtime
+done(d, 10, 4)
+check("cards a job used are written down for its program, for the worker that started the runtime, and for the pair",
+      d.kinds == {C1 + "| " + LAUNCH + " > " + WORK: [4], LAUNCH + " > " + WORK: [4], "> " + WORK: [4], LAUNCH: [4]}, str(d.kinds))
+w2 = J(LAUNCH, container="c2" * 6, own="python3 /x/other_worker.py")
+check("another worker of that launcher, not seen before: what the launcher's jobs did counts", d.known_as(w2) == "real")
+d.kinds["> python3 /x/other_worker.py"] = [0, 4]
+check("... also when that worker did the one thing here and the other there", d.known_as(w2) == "real")
+d.kinds["> python3 /x/other_worker.py"] = [0, 0]
+check("... but a worker that never led to a card anywhere only asks", d.known_as(w2) == "query")
+
+# ---- one program name, different work in different containers ----------------------------------------------
+d = daemon()
+d.view.call = lambda msg: {}
+RUN = "python3 -m torch.distributed.run"
+for n, c, cards in ((10, "c1", 4), (20, "c2", 2), (30, "c1", 4), (40, "c2", 2)):
+    start(d, n, RUN, container=c)
+    done(d, n, cards)
+d.demand.clear()                                          # (the next commands differ in their arguments: not "the same command")
+check("(the launcher used 4 cards in one container and 2 in another, turn by turn)", d.kinds[RUN] == [4, 2, 4, 2])
+a1 = J(RUN, container="c1" * 6, key=("c1", "s", 1))
+a2 = J(RUN, container="c2" * 6, key=("c2", "s", 2))
+a3 = J(RUN, container="c3" * 6, key=("c3", "s", 3))
+for j in (a1, a2, a3):
+    d.looks[j.key] = 0
+check("a lone process of it: as many cards as its program used last time IN THIS CONTAINER (the job in the other container, a second "
+      "earlier, used another number: on 2026-12-20 a 4-card job was taken for a 2-card job that way and collected its cards at the door)",
+      d.expected_cards(a1, 1) == (4, "as its program last time") and d.expected_cards(a2, 1) == (2, "as its program last time"),
+      f"{d.expected_cards(a1, 1)} {d.expected_cards(a2, 1)}")
+check("in a container where it was never seen: as last time anywhere, marked as a guess",
+      d.expected_cards(a3, 1) == (2, "as its program last time (it varies)"))
+d.kinds["c3" * 6 + "| " + RUN] = [1, 1]
+check("a program that used one card here is not expected to take what it took elsewhere", d.expected_cards(a3, 1) == (1, "counted processes"))
+d.kinds["c3" * 6 + "| python3 -m pytest"] = [0, 0, 0]
+d.kinds["python3 -m pytest"] = [4, 4, 4, 4]
+check("what a program does in this container comes before what it does elsewhere (pytest only asks here and runs 4-card tests there)",
+      d.known_as(J("python3 -m pytest", container="c3" * 6)) == "query" and d.known_as(J("python3 -m pytest", container="c4" * 6)) == "real")
+d.cfg.promise_s = 600.0
+d.leads["c4" * 6 + "| python3 -m pytest"] = [30.0]
+d.leads["python3 -m pytest"] = [2.0]
+check("... and so does how long it loads", d.keep_for(J("python3 -m pytest", container="c4" * 6), "real") == 70.0
+      and d.keep_for(J("python3 -m pytest", container="c5" * 6), "real") == 20.0)
+# ---- what happened in service on 2026-12-20, as it would go now ---------------------------------------------
+d = daemon()
+d.view.call = lambda msg: {}
+for n, c, cards in ((10, "c1", 4), (20, "c2", 2), (30, "c1", 4), (40, "c2", 2)):
+    start(d, n, RUN, container=c)
+    done(d, n, cards)
+d.demand.clear()                                          # (the commands that follow have other arguments)
+start(d, 50, RUN, container="c1")                         # the 4-card job ...
+start(d, 60, RUN, container="c2")                         # ... and a second later the 2-card job of the same launcher
+oa, ob = d.orders[("c1", "s", 50)], d.orders[("c2", "s", 60)]
+check("a 4-card job and, a second later, a 2-card job of the same launcher in another container: each is shown as many free cards as it "
+      "takes, and not the same ones (in service the first was taken for a 2-card job; the two cards it lacked went to the second)",
+      oa["k"] == 4 and ob["k"] == 2 and not set(oa["order"][:4]) & set(ob["order"][:2]),
+      f"{oa['k']} cards {oa['order'][:4]} / {ob['k']} cards {ob['order'][:2]}")
+d = daemon()
+d.view.call = lambda msg: {}
+d.kinds = {"python3 /x/test.py": [1, 1, 1], "python3 /x/two.py": [2, 2]}
+c8, _ = start(d, 10, "python3 /x/compile.py", procs=8)    # eight compile processes that each initialise the runtime
+o8 = d.orders[("c1", "s", 10)]
+check("eight processes of a program not seen before, the machine empty: taken for an 8-card job and let go at once; the cards are its "
+      "cards for 15 s", not c8 and o8["k"] == 8 and o8["keep"] == 15.0 and o8["seen"] == "unknown")
+r1, _ = start(d, 20)
+r2, _ = start(d, 30, "python3 /x/two.py")
+check("jobs that come in those seconds wait (the cards are on their way to it, as far as we know)", r1 and r2 and d.went == [])
+poll(d, later=14.0)
+check("... still after 14 s", d.went == [])
+poll(d, later=16.0)
+check("... and are let go after 15 s, when it has not come for a card (in service they waited a minute with the whole machine empty)",
+      sorted(d.went) == [20, 30], str(d.went))
+d.runtime_gone(10)
+check("when the compile processes have gone without using a card the program is known: the next time it only asks",
+      d.known_as(d.by_pid[10]) == "query" and d.keep_for(d.by_pid[10], "query") == 0.0)
+
+d = daemon()
+for i in range(7000):
+    d.note_kind(f"python3 /x/p{i}.py", 1)
+d.note_kind("python3 /x/p0.py", 1)
+for i in range(7000, 7100):
+    d.note_kind(f"python3 /x/p{i}.py", 1)
+check("the memory of programs stays bounded, and what was seen lately stays in it", len(d.kinds) <= 6000 and "python3 /x/p0.py" in d.kinds
+      and "python3 /x/p7099.py" in d.kinds and "python3 /x/p1.py" not in d.kinds, str(len(d.kinds)))
 
 # ---- how many cards a job is expected to take ----------------------------------------------------------
 d = daemon()

@@ -4,11 +4,17 @@ Rules
   * A job occupies exactly the cards its processes have asked for. Nothing is declared up front.
   * One job per card at a time. A second process of the job that already has the card walks in.
   * First come, first served, per card.
-  * While a job is still collecting its cards ("assembling": it holds some and is waiting for
-    another, or it got one less than ``settle_s`` ago), jobs that hold nothing yet are not
+  * While a job is collecting its cards (it got one less than ``settle_s`` ago, or it waits for
+    one that nobody is on - it will have it in a moment), jobs that hold nothing yet are not
     started. Otherwise two multi-card jobs could each take half of what the other needs and
     wait for each other forever. A job that already holds cards may always take a further free
     card, ahead of newcomers.
+  * A job that holds some cards and waits for another one behind a job that is using it does
+    not hold newcomers back: that wait can take minutes, the cards it waits for are not the
+    ones a newcomer could take, and a job's cards are fixed when its runtime starts - a free
+    card that is not among them is of no use to it. (Until 2026-12-20 it did hold them back:
+    one 4-card job that had been taken for a 2-card job kept a one-card job off an empty card
+    for two and a half minutes.)
   * If two jobs that both hold cards still end up waiting for each other (one of them asked for
     an extra card late), that is noticed after ``deadlock_s`` and the older one is let onto the
     contested card anyway; both are marked as having shared a card.
@@ -101,6 +107,19 @@ class Policy:
             return False                                 # it has what it needed last time: no need to hold others back
         return now - j.last_grant < self.settle_s
 
+    def holds_back(self, j: PJob, now: float) -> bool:
+        """Should jobs that hold nothing stand back for this job right now? Yes for a moment after
+        each card it gets (its other processes are on their way), and while it waits for a card
+        nobody is on (the card's memory is still being cleared: it gets it in a moment). Not while
+        it waits behind a job that is using the card."""
+        if not j.cards:
+            return False
+        if any(not self.blockers(j.key, r.card) and r.card not in self.external for r in j.parked.values()):
+            return True
+        if j.expect and len(j.cards) >= j.expect:
+            return False                                 # it has what it needed last time
+        return now - j.last_grant < self.settle_s
+
     def set_expect(self, key, cards: int) -> None:
         j = self.jobs.get(key)
         if j is not None:
@@ -121,7 +140,7 @@ class Policy:
             return True
         if card in self.kept:                            # on its way to a job: that job only. Its cards were free
             return self.kept[card] == j.key              # when it was let start, so it need not wait for others' collecting
-        if any(self.assembling(k, now) for k in self.jobs.values() if k is not j):
+        if any(self.holds_back(k, now) for k in self.jobs.values() if k is not j):
             return False
         return not ahead
 

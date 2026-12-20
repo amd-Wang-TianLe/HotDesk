@@ -91,6 +91,10 @@ Reordered, the same tests keep their cards for a fraction of the time (numbers i
    such questions from the task's configuration during the preparation, and check with
    `hotdesk status` or the event log that the job's `order` event comes right before its first
    `card_taken`.
+   The same for steps that never use a card: a compile step that starts eight processes, each
+   of which initialises the runtime (`torch.cuda.is_available()`, `device_count()`; importing
+   torch alone does not), looks like an 8-card job the first time HotDesk sees it and may wait
+   up to a minute for cards it will not use. Run such steps with no GPU visible (item 2).
 5. **Then go to the card**, run, and exit. Results that need long post-processing on the CPU
    are better written out and processed by a process that never touched the card.
 6. **Let the test say what happened**: count the cache files that appeared and the kernels that
@@ -138,6 +142,6 @@ On the host (the agents do not see this):
   5 % there is room for more agents, between 5 and 10 % the machine is full, over 10 % there are
   too many ([Running, stopping and upgrading](operations.md)).
 
-If a job waits although cards look free, look at `hotdesk status` first: a card may belong to a
-multi-card job that is still collecting its cards, to a crashed job whose dump is being written,
-or to a container HotDesk does not manage. The known limits are listed in [limits](limits.md).
+If a job waits although cards look free, look at `hotdesk status` first: a card may be on its
+way to a job that has just been let start and is still loading, or belong to a crashed job whose
+dump is being written or to a container HotDesk does not manage. The known limits are listed in [limits](limits.md).

@@ -51,12 +51,18 @@ processes in the container, changed files and program output are identical. The 
     longest 32 minutes. The same program started a second time does not get there.
   - How many cards a job needs is a guess: what the same command used last time in this
     container; otherwise the number of its processes that run the same program; for a single
-    process, what its program used last time. A job that turns out to need more takes what is
-    free and waits for the rest while holding the others, as before (in the replay 11 of
-    1,289 jobs, first runs of a program; the version before guessed too few for 283).
+    process, what its program used last time (in this container, if it was seen there). A job
+    that turns out to need more takes what is free and waits for the rest while holding the
+    others (in the replay 11 of 1,289 jobs, first runs of a program; the version before guessed
+    too few for 283). The cards it holds meanwhile are idle; other jobs use the remaining free
+    cards.
+  - A program that starts several processes which all initialise the GPU runtime looks like a
+    job of as many cards the first time it is seen - also when none of them uses a card (eight
+    parallel compile processes that call `torch.cuda.is_available()`). If fewer cards are free
+    it waits up to 60 seconds, once; after that it is known to only ask.
   - From its runtime start until it comes for its first card a program is loading, and the
-    cards it was let go for are kept for it (twice as long as it took last time, 60 s for a
-    program not seen before, never longer than `--promise-s`). In the replay that was 6.6 % of
+    cards it was let go for are kept for it (twice as long as it took last time, never longer
+    than `--promise-s`; 15 s for a program HotDesk cannot tell). In the replay that was 6.6 % of
     the time the cards were in use. The cure is in the program: start the runtime late
     ([Putting a task under HotDesk](agents.md)).
   - A container that was given only some of the cards is left out: its jobs queue for the cards

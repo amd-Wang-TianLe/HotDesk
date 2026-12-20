@@ -167,7 +167,10 @@ reading the card list, then the viewer exits. Programs starting meanwhile only w
 longer at the gate (measured: 300 jobs started in bursts all ran, the longest wait 1.1 s).
 Jobs that wait for free cards while the daemon is replaced go on waiting under the new one; what
 it knows about programs (which use cards, how many, how long they load) is in
-`/run/hotdesk/kinds.json` and survives the restart - delete that file to make it forget.
+`/run/hotdesk/kinds.json` and survives the restart - delete that file to make it forget. (Names
+in that file: `python3 /x/test.py` a program anywhere; `<container id>| python3 /x/test.py` the
+same in one container; `python3 /x/test.py > rocminfo` a helper started by that program;
+`> rocminfo` that helper under any program.)
 After the `keeper` is ended, `docker exec` into a managed container is refused for the
 fraction of a second until the new keeper is up: do it when nobody issues commands. After
 changing the code, end the three

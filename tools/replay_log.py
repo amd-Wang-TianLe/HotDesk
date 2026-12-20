@@ -70,8 +70,10 @@ def episodes(path, since=None, until=None, groups=None):
     "expects", "wait_real", "t_end", "container", "group"}."""
     groups = groups or {}
     by, order = {}, []
-    def new(k, t, expects=0, how=""):
-        ep = {"job": k, "t": t, "expects": expects, "how": how, "taken": {}, "parked": {}, "left": {}, "freed": {}, "t_done": None, "label": ""}
+    came = {}                                             # job -> when it came to its runtime start and was kept waiting there
+    def new(k, t, expects=0, how="", t_shown=None):
+        ep = {"job": k, "t": t, "t_shown": t if t_shown is None else t_shown, "expects": expects, "how": how, "taken": {}, "parked": {},
+              "left": {}, "freed": {}, "t_done": None, "label": ""}
         by.setdefault(k, []).append(ep)
         order.append(ep)
         return ep
@@ -84,8 +86,17 @@ def episodes(path, since=None, until=None, groups=None):
         k, ev = e.get("job"), e["ev"]
         if not k or ev == "pass":
             continue
+        if ev == "start_wait":                            # (a log written with the start rule: the job came here, not at its "order")
+            came.setdefault(k, e["t"])
+            continue
+        if ev == "start_left":                            # it went away while it waited: it never was shown the cards
+            if k in came:
+                new(k, came.pop(k))
+            continue
+        if ev == "start_go":
+            continue
         if ev == "order":
-            new(k, e["t"], e.get("expects_cards") or 1, e.get("how") or "")
+            new(k, came.pop(k, e["t"]), e.get("expects_cards") or 1, e.get("how") or "", e["t"])
             continue
         ep = by[k][-1] if k in by else new(k, e["t"])     # at the door without an order on record (adopted after a restart)
         c = e.get("card_index")
@@ -114,9 +125,10 @@ def episodes(path, since=None, until=None, groups=None):
         t_end = ep["t_done"] or max(ep["freed"].values())
         gave_up = bool(ep["left"])
         t_all = max(ep["taken"].values()) if ep["taken"] else t_end
-        out.append({**base, "k": len(ep["taken"]) + len(ep["left"]), "label": ep["label"], "lead": max(0.0, t_gate - ep["t"]),
+        at_start = ep["t_shown"] - ep["t"]                # what it waited at its runtime start (0 in logs from before that rule)
+        out.append({**base, "k": len(ep["taken"]) + len(ep["left"]), "label": ep["label"], "lead": max(0.0, t_gate - ep["t_shown"]),
                     "hold": 0.0 if gave_up else max(0.0, t_end - t_all), "gave_up": gave_up, "t_end": t_end,
-                    "wait_real": (max(ep["left"].values()) - t_gate) if gave_up else (t_all - t_gate)})
+                    "wait_real": at_start + ((max(ep["left"].values()) - t_gate) if gave_up else (t_all - t_gate))})
     return [x for x in out if (since is None or x["t"] >= since) and (until is None or x["t"] < until)]
 
 

@@ -34,6 +34,10 @@ READING_MAX_S = 10.0     # a process that started its GPU runtime is taken to ha
 RT_HOLD_MAX_S = 15.0     # a runtime start is never kept waiting for a view longer than this
 START_KEEP_S = 60.0      # the cards a job is shown first stay its cards this long before it has come for one ...
 START_KEEP_MIN_S = 20.0  # ... a program seen before: twice as long as it took to come for its first card, this at least
+START_KEEP_NEW_S = 15.0  # ... a program we cannot tell (not seen before, or sometimes it uses cards and sometimes it only asks):
+                         # this long. In real use three in four of those never came for a card, and those that did came
+                         # within 10 s mostly (a script that starts the runtime while it imports its libraries). A minute
+                         # of "these are its cards" for each of them left an empty machine closed to everybody else
 START_GONE_S = 2.0       # a waiting call that vanished (a signal interrupted it) is expected back within this time
 NO_VIEWER_S = 10.0       # without a viewer for this long, nobody is kept waiting at the start (no way to show free cards first)
 DRAIN_SLACK = 512 << 20            # memory a card may still be short of "all given back" when it is handed on
@@ -142,7 +146,7 @@ class Daemon:
         self.pos_of_node = {c.get("node"): c["index"] for c in self.cards}
         self.t_starts = self.t_start_valid = self.t_kinds = 0.0
         self.t_viewer = time.monotonic()              # when a viewer was last there
-        self.kinds: dict = {}                         # program -> cards it used the last few times it was seen (0: none)
+        self.kinds: dict = {}                         # name of a program (see names_of) -> cards it used the last few times (0: none)
         self.leads: dict = {}                         # program -> seconds from its runtime start to its first card, last few times
         self.took_kind: dict = {}                     # program -> seconds a job of it kept a card last time
         self.cmds: dict = {}                          # (container, command line) -> cards it used the last few times (0: none)
@@ -214,8 +218,9 @@ class Daemon:
             if info and kw["job"] in self.job_max:
                 self.demand[(info["container"], info["sig"])] = kw["cards_used"] = self.job_max.pop(kw["job"])
                 o = self.orders.get(kw["job"]) or {}    # (the program that started the runtime, if we still know)
-                self.aborts.pop(o.get("program") or info.get("program", ""), None)
-                self.note_kind(o.get("program") or info.get("program", ""), kw["cards_used"], o.get("lead"),
+                nm = o.get("names") or {"program": info.get("program", ""), "here": f'{info["container"]}| {info.get("program", "")}'}
+                self.aborts.pop(nm["program"], None)
+                self.note_kind([nm["here"], nm["program"], nm.get("starter"), nm.get("kind")], kw["cards_used"], o.get("lead"),
                                o.get("cmd") or (info["container"], info["sig"]))
         if ev == "job_new":                             # whose job it is: `hotdesk load` sums waiting per agent
             kw["agent"] = (self.jobinfo.get(kw.get("job")) or {}).get("agent")
@@ -591,22 +596,45 @@ class Daemon:
         """How many cards this job will take: what the same command used last time in this container;
         otherwise one per process of the same program that the job has started. A lone process may
         be a launcher whose workers are not up yet: then what its program used the last time it was
-        seen using cards."""
+        seen using cards - in this container if it was seen here, otherwise anywhere."""
         k = self.demand.get((job.container[:12], job.sig))
         if k:
             return k, "remembered"
         n = max(1, self.lookalikes(job.key, pid, waiting_only=False) + 1)
         if n == 1:                                      # one process so far - or a launcher whose workers are not up yet
-            used = [x for x in self.kinds.get(job.kind, ()) if x]
-            if used and used[-1] > 1:
-                return used[-1], "as its program last time" + ("" if len(set(used)) == 1 else " (it varies)")
+            nm = self.names_of(job)
+            for name in (nm["here"], nm["program"], nm["kind"]):
+                used = [x for x in self.kinds.get(name, ()) if x]
+                if used:                                # (in this container first: the same launcher starts two workers
+                    if used[-1] > 1:                    #  in one container and four in the next)
+                        return used[-1], "as its program last time" + ("" if len(set(used)) == 1 else " (it varies)")
+                    break
         return n, "counted processes"
 
     # ---- a job is not shown the cards while fewer are free than it needs ---------------------------
-    def note_kind(self, program: str, cards: int, lead=None, cmd=None) -> None:
+    def names_of(self, job) -> dict:
+        """The names under which we remember what a runtime start of this job led to.
+          program  the job's program - and, when it is another program of the job that starts the runtime
+                   (a helper that asks which card model this is, a worker), "<the job's> > <that one>".
+                   Scripts run such a helper before they use a card themselves: what the helper did (it
+                   asked and went) says nothing about the script, and must not be written down as the script's.
+          here     the same, in this container. One name is different work in different containers
+                   (`python3 -m pytest`; a launcher of two workers here and of four there).
+          starter  the starting program under any job ("> rocminfo"), when it is not the job's own.
+          kind     the job's program, whoever started the runtime.
+          cmd      the exact command in this container (with the starter, when it is not the job's own)."""
+        own = getattr(job, "own", "") or job.kind
+        helper = own != job.kind
+        program = f"{job.kind} > {own}" if helper else job.kind
+        c = job.container[:12]
+        return {"program": program, "here": f"{c}| {program}", "starter": f"> {own}" if helper else None, "kind": job.kind,
+                "cmd": (c, f"{job.sig} > {own}" if helper else job.sig)}
+
+    def note_kind(self, names, cards: int, lead=None, cmd=None) -> None:
         """Remember what a program did the last few times it was seen: how many cards it used (0: it
-        only asked about them) and how long after its runtime start it came for the first one. The
-        same for the exact command in its container (not kept across restarts)."""
+        only asked about them) and how long after its runtime start it came for the first one - under
+        each of the given names (see names_of). The same for the exact command in its container (not
+        kept across restarts)."""
         if cmd is not None:
             h = self.cmds.setdefault(cmd, [])
             h.append(int(cards))
@@ -614,21 +642,22 @@ class Daemon:
             if len(self.cmds) > 4000:
                 for k in list(self.cmds)[:1000]:
                     del self.cmds[k]
-        if not program:
-            return
-        h = self.kinds.setdefault(program, [])
-        h.append(int(cards))
-        del h[:-4]
-        if lead is not None:
-            h = self.leads.setdefault(program, [])
-            h.append(round(float(lead), 1))
-            del h[:-4]
-        if len(self.kinds) > 4000:                      # (a machine does not see that many programs: forget the oldest)
-            for k in list(self.kinds)[:1000]:
+        for name in dict.fromkeys([names] if isinstance(names, str) else names):
+            if not name:
+                continue
+            h = self.kinds.pop(name, [])                # (taken out and put back: the ones not seen for longest are first)
+            h.append(int(cards))
+            self.kinds[name] = h[-4:]
+            if lead is not None:
+                h = self.leads.pop(name, [])
+                h.append(round(float(lead), 1))
+                self.leads[name] = h[-4:]
+            self.kinds_dirty = True
+        if len(self.kinds) > 6000:                      # (a machine does not see that many programs: forget the oldest)
+            for k in list(self.kinds)[:1500]:
                 del self.kinds[k]
                 self.leads.pop(k, None)
                 self.took_kind.pop(k, None)
-        self.kinds_dirty = True
 
     def save_kinds(self) -> None:
         self.kinds_dirty = False
@@ -644,21 +673,38 @@ class Daemon:
         """"real": whenever it was seen it used cards. "query": it only asks about the cards - it never
         used one, or once in the last four times. "unknown": not seen before, or sometimes the one
         and sometimes the other. What this very command did in this container counts first, then
-        what its program did anywhere. (Only "real" programs are kept waiting without a limit, so
-        that is the strict one; a "query" that does use a card is treated as before this rule.)"""
-        for h in (self.cmds.get((job.container[:12], job.sig)), self.kinds.get(job.kind)):
+        what its program did in this container, then what it did anywhere. For a helper or a worker
+        not seen under this program: what it did under other programs, if that was always the same
+        (`rocminfo` only ever asks); else what the job's program did. (Only "real" programs are kept
+        waiting without a limit, so that is the strict one; a "query" that does use a card is treated
+        as before this rule.)"""
+        def verdict(h):
+            asked = h.count(0)
+            return "real" if not asked else "query" if asked == len(h) or (len(h) == 4 and asked == 3) else "unknown"
+        nm = self.names_of(job)
+        for h in (self.cmds.get(nm["cmd"]), self.kinds.get(nm["here"]), self.kinds.get(nm["program"])):
             if h:
-                asked = h.count(0)
-                return "real" if not asked else "query" if asked == len(h) or (len(h) == 4 and asked == 3) else "unknown"
+                return verdict(h)
+        if nm["starter"]:
+            h = self.kinds.get(nm["starter"])
+            if h and verdict(h) != "unknown":
+                return verdict(h)
+            h = self.kinds.get(nm["kind"])
+            if h:
+                return verdict(h)
         return "unknown"
 
     def keep_for(self, job, what: str) -> float:
         """How long the cards a job is shown first stay its cards before it has come for one: other
-        jobs waiting at their start do not count them as free. A program seen before gets twice the
-        time it needed to load last time; one that only asks about the cards gets none."""
+        jobs waiting at their start do not count them as free. A program known to use cards gets twice
+        the time it needed to load last time; one that only asks about the cards gets none; one we
+        cannot tell gets a few seconds (START_KEEP_NEW_S)."""
         if what == "query":
             return 0.0
-        leads = self.leads.get(job.kind)
+        if what != "real":
+            return min(self.cfg.promise_s, START_KEEP_NEW_S)
+        nm = self.names_of(job)
+        leads = self.leads.get(nm["here"]) or self.leads.get(nm["program"]) or self.leads.get(nm["kind"])
         if leads:
             return min(self.cfg.promise_s, max(START_KEEP_MIN_S, 2.0 * max(leads) + 10.0))
         return min(self.cfg.promise_s, START_KEEP_S)
@@ -720,8 +766,8 @@ class Daemon:
     def hold_start(self, fd: int, n: seccomp.Notif) -> bool:
         """Should this runtime start wait? Once a runtime has read the card list its job cannot change
         cards: put behind a busy card, it waits for exactly that card however long the occupant takes,
-        and a job that holds some of its cards while it waits for the others keeps newcomers off the
-        machine. So a job is not shown the cards while fewer are free than it needs. It waits here,
+        and a job that holds some of its cards while it waits for the others holds cards nobody is
+        using. So a job is not shown the cards while fewer are free than it needs. It waits here,
         holding nothing. Programs known to only ask about the cards never wait; a program not seen
         before waits for start_wait_s at most. True: the call stays parked, start_poll lets it go."""
         if not self.cfg.spread or not self.cfg.view or self.cfg.start_wait_s <= 0:
@@ -758,7 +804,7 @@ class Daemon:
                             "cap": now + self.cfg.start_wait_s if what == "unknown" else None,
                             # a number taken from a program that does not always use as many: not for longer than this
                             "guess": now + self.cfg.start_wait_s if how.endswith("(it varies)") else None})
-        self.event("start_wait", job=job.key, needs=k, free=free, program=job.kind, seen=what,
+        self.event("start_wait", job=job.key, needs=k, free=free, program=self.names_of(job)["program"], seen=what,
                    behind=[head[0]["key"]] if head is not None else None, agent=self.jobagent.get(job.key), label=job.label[:160])
         self._watch(pid)
         return True
@@ -837,12 +883,13 @@ class Daemon:
             if waited_for:
                 k, how = waited_for, "waited for as many"
             what = self.known_as(job)
+            nm = self.names_of(job)
             keeps = self.cfg.start_wait_s > 0 and not self.hidden.get(job.container[:12])
             o = self.orders[job.key] = {"order": self.pick_order(job.key), "k": k, "pids": set(), "t": time.monotonic(),
-                                        "program": job.kind, "cmd": (job.container[:12], job.sig), "used": False, "seen": what,
+                                        "program": nm["program"], "cmd": nm["cmd"], "names": nm, "used": False, "seen": what,
                                         "keep": self.keep_for(job, what) if keeps else 0.0}
             more = {"all_busy_free_in_s": self.last_est} if self.last_est is not None else {}
-            self.event("order", job=job.key, order=o["order"], expects_cards=k, how=how, program=job.kind, seen=what,
+            self.event("order", job=job.key, order=o["order"], expects_cards=k, how=how, program=nm["program"], seen=what,
                        keeps_s=round(o["keep"]), **more)
         return o
 
@@ -1075,10 +1122,13 @@ class Daemon:
                     del self.orders[key]
                     if not o.get("used") and "lead" not in o:     # it started its runtime and never came for a card:
                         prog = o.get("program", "")               # it only asked about them - or it was stopped early
+                        nm = o.get("names") or {}
                         self.aborts[prog] = self.aborts.get(prog, 0) + 1
-                        if o.get("seen") != "real" or self.aborts[prog] >= 2:      # (once is not yet a habit)
-                            self.aborts.pop(prog, None)
-                            self.note_kind(prog, 0, None, o.get("cmd"))
+                        # Once is not yet a habit for a program known to use cards. A helper that was taken for one
+                        # only because the program that ran it uses cards has no such record of its own: noted at once.
+                        if o.get("seen") != "real" or self.aborts[prog] >= 2 or (nm.get("starter") and not any(self.kinds.get(prog, ()))):
+                            self.aborts.pop(prog, None)           # (a helper's: not under the name of the program that ran it)
+                            self.note_kind([nm.get("here"), prog, nm.get("starter")], 0, None, o.get("cmd"))
                         if len(self.aborts) > 2000:
                             self.aborts.clear()
 

@@ -262,6 +262,7 @@ class Job:
     sig: str = ""                    # what kind of job: the first real program under the root (stable across runs)
     chain: list = field(default_factory=list)   # idents from the process up to the root
     kind: str = ""                   # which program that is, without what changes from run to run (see kind_of)
+    own: str = ""                    # the program of the recognised process itself: the same, or a helper / worker of it
 
 
 class Recognizer:
@@ -348,10 +349,11 @@ class Recognizer:
         # the container's own process tree) - "whoever uses this container from outside".
         agent = (container, "h", spawner.pid, spawner.start) if spawner is not None and self.is_harness(spawner) \
             else (container, "c", "")
-        sig, kind = " ".join(p.argv)[:300], kind_of(p.argv or [p.comm])
+        own = kind_of(p.argv or [p.comm])
+        sig, kind = " ".join(p.argv)[:300], own
         for c in reversed(chain):                       # from the root down: skip shells and other wrappers
             if os.path.basename(c.argv[0] if c.argv else c.comm).lstrip("-") not in WRAPPERS:
                 sig, kind = " ".join(c.argv)[:300], kind_of(c.argv)
                 break
         return Job(key, container, root, spawner, agent, " ".join(root.argv)[:200] or root.comm,
-                   sig, [c.ident for c in chain], kind)
+                   sig, [c.ident for c in chain], kind, own)

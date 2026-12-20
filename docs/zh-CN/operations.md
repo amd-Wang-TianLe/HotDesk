@@ -125,7 +125,7 @@ last 10 min   cards with a job on them: 89 % of the time   (per card: 100 90 91 
 一次重启一个进程，不要整个停掉。`daemon` 可以随时重启（结束它，`up` 会自动拉起新的）。
 `viewer` 正常结束（不带 `-9`）时会先告诉 daemon，由 daemon 等各容器里没有程序在读卡列表时把视图收走，它再退出；
 这期间启动的程序只是在门口多等一下（实测密集启动的 300 个任务全部正常，最长等 1.1 秒）。
-换 daemon 时正在等空卡的任务，在新 daemon 下接着等；它对各个程序的了解（哪些用卡、用几张、加载多久）存在 `/run/hotdesk/kinds.json` 里，重启不丢——想让它忘掉就删这个文件。
+换 daemon 时正在等空卡的任务，在新 daemon 下接着等；它对各个程序的了解（哪些用卡、用几张、加载多久）存在 `/run/hotdesk/kinds.json` 里，重启不丢——想让它忘掉就删这个文件。（文件里的名字：`python3 /x/test.py` 是这个程序在任何地方的记录；`<容器 id>| python3 /x/test.py` 是它在某个容器里的记录；`python3 /x/test.py > rocminfo` 是它调起的小工具；`> rocminfo` 是这个小工具在任何程序下面的记录。）
 `keeper` 结束后新 keeper 起来之前的不到 1 秒里，对归它管的容器新发的 `docker exec` 会被拒绝，挑没人发命令的时候做。
 换了代码之后，依次结束 `daemon`、`viewer`、`keeper` 这三个进程（比如 `sudo pkill -f 'hotdesk daemon'`），每结束一个，等 `up` 打印出它 `is up` 再下一个；它们会用新代码起来。
 

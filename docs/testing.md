@@ -55,7 +55,7 @@ leave nothing behind.
 | s09 long mixed run, 10-minute version (about 700 commands; the daemon restarted, the keeper killed, the viewer killed or ended normally meanwhile) | 10 ³ | pass | pass |
 | s10 zero intrusion, item by item | 46 | pass | pass ¹ |
 | s11 deployed as the README says: as one container, on the host (`bin/hotdesk up`), with the systemd example; each of the three processes killed; the upgrade steps; stopped and started with containers running | 48 | pass | pass |
-| s12 not enough free cards: a job waits at its runtime start without a card and takes the cards that become free first; who waits and who does not; timers, signals and a daemon restart while waiting; borrowing an idle card | 64 | ⁴ | ⁴ |
+| s12 not enough free cards: a job waits at its runtime start without a card and takes the cards that become free first; who waits and who does not; timers, signals and a daemon restart while waiting; borrowing an idle card; a script that asks a helper about the cards before it uses one | 73 | ⁴ | ⁴ |
 
 The last check of every scenario is "the three HotDesk processes reported no ignored exception
 and no stall of their own" (see `hotdesk/selfcheck.py`).
@@ -70,7 +70,7 @@ and no stall of their own" (see `hotdesk/selfcheck.py`).
 ⁴ New on 2026-12-20; that version ran on two further MI300X machines, see below.
 
 Totals on these two machines (the version of 2026-12-18): 526 checks on MI308X, 525 on MI300X,
-nothing failed; the version of 2026-12-20: 604 checks on a further MI300X machine, see below. The two
+nothing failed; the version of 2026-12-20: 613 checks on a further MI300X machine, see below. The two
 machines differ in more than the cards, which is the point of testing on both:
 
 | | MI308X machine | MI300X machine |
@@ -141,6 +141,43 @@ once, viewer and keeper killed or ended three times) 387 jobs waited at their ru
 for free cards and were let go, 25 more were killed while they waited: one-card jobs waited
 22 s (half of them; the longest 61 s), two-card jobs 25 s (65 s), four-card jobs 41 s (77 s).
 No job waited for ever, no two jobs computed on one card, no deadlock had to be broken.
+
+**What real use showed the same afternoon.** That version went into service at noon. In the
+next three hours 240 jobs of four sessions waited 27 minutes in all - part of it with cards
+empty: a 4-card job held two cards and waited 2 min 39 s for two more while four others were
+free; a one-card job waited 2 min 29 s for an empty card; three jobs waited a minute at their
+start with all eight cards empty. No job gave up waiting any more (86 had in the 44 hours
+before). Four causes, none of which the tests or the replay could show:
+
+- Scripts run a helper that asks which card model this is before they start their own GPU
+  runtime (a library does it when it is imported: `rocminfo`, twice per process). The helper
+  asks and exits; that was written down as "this script did not use a card", so a script that
+  uses a card every time had the record "no, yes, no, yes" and was never known. A read-only
+  watch of the machine recorded 425 runtime starts in 80 minutes with the command lines of the
+  process, its parent and its grandparent: of the 77 that went on to use a card, the naming of
+  that version knew none (41 "cannot tell", 36 taken for programs that only ask); the naming
+  with the helper kept apart, replayed over the same record, knows 72.
+- What a program did was remembered per program name for the whole machine. One launcher
+  started four workers in one container and two in another; a second after a 2-card job of the
+  other container the 4-card job was expected to take two.
+- The cards a job is let go for were kept for a minute when the program was not known. Three
+  in four of those never came for a card; eight compile processes that had each initialised
+  the runtime looked like an 8-card job, and the whole empty machine was theirs for a minute.
+- While a job that held some of its cards waited at the gate for the rest, no job that held
+  nothing was started, also on cards it could never use (the rule against two multi-card jobs
+  waiting for each other, older than the start rule).
+
+The replay knows a recorded runtime start only as "its job's program came and used no card" -
+it cannot tell the helper from the script either, and it lets every program be known. Replayed
+that way the afternoon needs about 11 minutes of waiting (8 - 11 - 16 in twelve replays); the
+other half of the 27 was these four.
+
+The version with the four changes passed the whole suite again on the same machine: 14
+scenarios, 613 checks (s12 has a part F: a script that runs a query helper first is known to
+use cards from its second run on, its helper to only ask; with every card busy the helper is
+answered at once and the script waits at its start). Its ten-minute mixed run (594 commands):
+364 one-card jobs waited at their start for 23 s (half of them; the longest 56 s), 38 two-card
+jobs 29 s (55 s), 10 four-card jobs 26 s (43 s); nothing failed, no deadlock had to be broken.
 
 The version before also passed the whole suite (526 checks) on a third MI300X machine (Linux
 6.9 without `CONFIG_PROC_CHILDREN`, Docker 29.1, systemd-coredump) before it was put into

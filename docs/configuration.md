@@ -23,4 +23,4 @@ The full list: `bin/hotdesk daemon --help`.
 | `--start-wait-s` | 60 | a job is not shown the cards while fewer are free than it needs; it waits at its runtime start, holding nothing. A program known to use cards waits until there are enough; a program not seen before (or one that sometimes only asks about the cards) waits this many seconds at most, then its cards are fixed as before; a program known to only ask never waits. 0: nobody waits there - cards are fixed at the runtime start, free or not |
 | `--vram-budget-mb` | 64 | card memory a process may hold before it counts as using the card (runtime start-up) |
 | `--ignore-external` | off | hand out cards even when processes outside HotDesk use them |
-| `--settle` / `--deadlock` | 1 / 3 s | how long newcomers wait while a multi-card job collects its cards / after how long two jobs waiting for each other are resolved |
+| `--settle` / `--deadlock` | 1 / 3 s | for how long after each card a multi-card job gets newcomers stand back (its other processes are on their way) / after how long two jobs waiting for each other are resolved |

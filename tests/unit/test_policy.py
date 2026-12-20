@@ -9,10 +9,10 @@ from hotdesk.policy import LENT, Policy  # noqa: E402
 ok = True
 
 
-def check(name, cond):
+def check(name, cond, detail=""):
     global ok
     ok &= bool(cond)
-    print(("ok   " if cond else "FAIL ") + name)
+    print(("ok   " if cond else "FAIL ") + name + (f"   [{detail}]" if detail and not cond else ""))
 
 
 def P(**kw):
@@ -147,7 +147,51 @@ p.kept = {0: A}
 check("the job a card is kept for takes it although another job is collecting its cards (its card was free when it was let start)",
       p.request(A, 10, 0, 968.0) is True)
 p.kept = {}
-check("... a newcomer that comes for a free card nobody kept for it still waits for the collecting job", p.request(("c8", "y"), 80, 3, 969.0) is False)
+check("... and a newcomer takes a free card nobody kept for it: the collecting job waits behind a job that is using its card, not for this one",
+      p.request(("c8", "y"), 80, 3, 969.0) is True)
+
+# a job that holds some of its cards and waits for the rest: whom it holds back, and whom not
+X, N1, N2 = ("c9", "x"), ("c8", "n1"), ("c8", "n2")
+p = Policy([0, 1, 2, 3, 4], settle_s=1.0, deadlock_s=3.0)
+p.request(X, 90, 2, 100.0)                                # X runs on card 2
+p.request(B, 20, 1, 110.0)                                # B takes card 1 ...
+check("(B holds card 1 and waits for card 2 behind X)", p.request(B, 21, 2, 110.2) is False)
+check("within the settle time after B's last card a newcomer still stands back (B's other processes may be on their way)",
+      p.request(N1, 80, 3, 110.5) is False)
+check("... after it the newcomer goes onto the free card, although B still waits", [x[:3] for x in p.poll(111.1)] == [(N1, 80, 3)])
+check("a later newcomer goes straight onto another free card", p.request(N2, 81, 4, 150.0) is True)
+check("a newcomer that comes for the very card B waits for queues behind B", p.request(("c8", "n3"), 82, 2, 151.0) is False)
+p.leave(X, 90, 2, 200.0)
+g = [x[:3] for x in p.poll(200.0)]
+check("when X leaves, the waiting job that holds cards gets the card first", g == [(B, 21, 2)], str(g))
+p.leave(B, 20, 1, 260.0)
+p.leave(B, 21, 2, 260.0)
+check("... and the newcomer after it", [x[:3] for x in p.poll(260.0)] == [(("c8", "n3"), 82, 2)])
+p = Policy([0, 1, 2, 3], settle_s=1.0, deadlock_s=3.0)
+p.request(B, 20, 1, 300.0)
+p.hold = {2}                                              # card 2: nobody on it, its memory is still being cleared
+check("(B holds card 1 and waits for card 2, which nobody is on)", p.request(B, 21, 2, 300.2) is False)
+check("a newcomer stands back while a collecting job waits for a card nobody is on (it gets it in a moment)",
+      p.request(N1, 80, 3, 305.0) is False and p.holds_back(p.jobs[B], 305.0))
+p.hold = set()
+g = [x[:3] for x in p.poll(305.5)]
+check("... the collecting job gets its card, and the newcomer goes once that job has settled",
+      g == [(B, 21, 2)] and [x[:3] for x in p.poll(306.6)] == [(N1, 80, 3)], str(g))
+p = Policy([0, 1, 2, 3], settle_s=1.0, deadlock_s=3.0)
+p.set_external({2})
+p.request(B, 20, 1, 400.0)
+check("(B holds card 1 and waits for a card somebody outside is using)", p.request(B, 21, 2, 400.2) is False)
+check("a job waiting for a card that somebody outside holds does not keep newcomers off the other cards",
+      p.request(N1, 80, 3, 402.0) is True)
+p = Policy([0, 1, 2, 3], settle_s=1.0, deadlock_s=3.0)
+p.request(A, 10, 0, 500.0)
+p.request(B, 20, 1, 502.0)
+p.request(A, 11, 1, 504.0)
+p.request(B, 21, 0, 504.5)
+p.poll(505.0)                                             # (noticed here)
+check("two jobs that each hold a card and wait for the other's: newcomers are not held back by them ...", p.request(N1, 80, 3, 506.0) is True)
+g = p.poll(508.5)
+check("... and the two are untangled as before: the older one is let onto the contested card", [x[:3] for x in g] == [(A, 11, 1)] and g[0][4] is True, str(g))
 p = Policy([0, 1, 2], settle_s=1.0, deadlock_s=3.0)
 p.kept = {0: A}
 p.request(B, 20, 0, 970.0)

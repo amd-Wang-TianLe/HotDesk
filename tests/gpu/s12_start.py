@@ -13,6 +13,9 @@ become free first. (Once a runtime has read the card list its job cannot change 
   D  the daemon is replaced while jobs wait: they go on waiting and run when cards are free
   E  every card held by a job that does nothing: the waiting job is let go when a card may be
      lent, and borrows it
+  F  a script that runs a helper to ask about the cards before it uses one itself (as scripts
+     do that call rocminfo first): from its second run on the script is known to use cards and
+     its helper to only ask - the helper never waits, the script waits when every card is busy
 """
 import json
 import os
@@ -212,6 +215,46 @@ b.check("D. 卡空出来后两个任务各上一张卡，结果正确", all(v > 
         and b.cards_used("V1") != b.cards_used("V2"),
         f"占卡的任务结束后 {v_start[0] - p_end:.2f} 和 {v_start[1] - p_end:.2f} 秒开始算，用卡 {b.cards_used('V1')} 和 {b.cards_used('V2')}")
 
+# ---- F. a script that asks a helper about the cards first, then uses one --------------------------------------------
+ASKF = "python3 /hd/tests/progs/py_ask_first.py"
+
+
+def ask_first(label, container, seconds=2.0, at=0.0):
+    n = b.iters_for("py", seconds)
+    return b.add(label, "py", container, iters=n, at=at,
+                 argv=["python3", "/hd/tests/progs/py_ask_first.py", "--label", label, "--device", "0", "--n", str(N), "--iters", str(n)])
+
+
+def orders_of(program, since):
+    return [e for e in b.events_list() if e["ev"] == "order" and e.get("program") == program and e["t"] >= since]
+
+
+t_f = time.time()
+F1, F2 = ask_first("F1", c2), ask_first("F2", c2)
+b.run(jobs=[F1])
+b.run(jobs=[F2])
+FL = [launcher("FL1", "hip", "0,1,2,3", 16.0, c1), launcher("FL2", "asm", "0,1,2,3", 16.0, c3, at=0.3)]
+F3 = ask_first("F3", c2, at=2.5)
+h = b.start(FL + [F3])
+b.at(10.0)
+waiting, on_cards = b.starting(), sorted(x for labs in b.occupied().values() for x in labs)
+b.wait(h, 150)
+b.check_results([F1, F2, F3] + FL)
+b.lap()
+helper_seen = [e["seen"] for e in orders_of(ASKF + " > hip_query", t_f)]
+script_seen = [e["seen"] for e in orders_of(ASKF, t_f)]
+b.check("F. 脚本先起一个只查卡的小工具、再自己用卡：门卫把两者分开记——小工具第一次没见过，之后都认作“只查卡”；脚本第一次没见过，之后都认作“要用卡”",
+        helper_seen == ["unknown", "query", "query"] and script_seen == ["unknown", "real", "real"],
+        f"小工具三次被认作 {helper_seen}，脚本三次被认作 {script_seen}")
+sw, sg, _ = waits_of("F3")
+fl_end = min(first_end(FL[0]), first_end(FL[1]))
+f3_start = F3.result["t_loop0"] if F3.result else 0
+b.check("F. 8 张卡全忙时它再来：小工具照常查完不等，脚本在起运行库那一步等（一张卡也不占），卡一空就上",
+        waiting == {"F3": 1} and on_cards == ["FL1"] * 4 + ["FL2"] * 4 and len(sw) == 1 and sw[0]["program"] == ASKF and sw[0]["seen"] == "real"
+        and len(sg) == 1 and sg[0]["why"] == "cards free" and -0.05 <= f3_start - fl_end < 4.0,
+        f"在等的任务 {waiting}；等的是脚本（{sw[0]['program'].split('/')[-1] if sw else '?'}），等了 {sg[0]['waited']:.1f} 秒，占卡的任务结束后 {f3_start - fl_end:.2f} 秒开始算"
+        if sg and F3.result else f"在等 {waiting}，卡上 {on_cards}，{sw[:1]}")
+
 # ---- E. every card held by a job that does nothing: the waiting job borrows one ----------------------------------
 its2 = b.iters_for("hip", 2.0)
 H = [b.add(f"H{i}", "hip", (c1, c2)[i % 2], iters=its2, device=0, extra=["--hold", "40"]) for i in range(8)]
@@ -241,10 +284,12 @@ try:
     mem = json.loads(sh(["sudo", "-n", "cat", "/run/hotdesk/kinds.json"]).stdout)
 except ValueError:
     mem = {}
-cards_of = {k.split("/")[-1]: v for k, v in (mem.get("cards") or {}).items()}
-b.check("门卫记下了各个程序的习惯（下次起来就知道）：哪些要用卡、用几张，哪个只查卡",
+cards_of = {k.split("/")[-1]: v for k, v in (mem.get("cards") or {}).items() if "| " not in k}      # (without the per-container entries)
+b.check("门卫记下了各个程序的习惯（下次起来就知道）：哪些要用卡、用几张，哪个只查卡；先查卡再用卡的脚本记作要用卡，它的小工具记作只查卡",
         all(cards_of.get("py_torch.py") or [0]) and all(cards_of.get("launcher.py") or [0]) and cards_of.get("q_all.py") and not any(cards_of["q_all.py"])
-        and bool((mem.get("lead") or {})), "；".join(f"{k} {v}" for k, v in sorted(cards_of.items())))
+        and bool((mem.get("lead") or {})) and cards_of.get("py_ask_first.py") == [1, 1, 1] and cards_of.get("> hip_query") == [0, 0, 0]
+        and any("| " in k for k in (mem.get("cards") or {})),
+        "；".join(f"{k} {v}" for k, v in sorted(cards_of.items())))
 errs = [e for e in ev if e["ev"] in ("error", "view_failed", "pause_failed")]
 b.check("整个过程门卫没有报过内部错误", not errs, str(errs[:2]) if errs else "")
 b.notes["start"] = {"cap_s": CAP, "idle_lend_s": IDLE,

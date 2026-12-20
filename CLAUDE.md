@@ -138,15 +138,32 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
 
 14. **A job is not shown the cards while fewer are free than it needs** (`hold_start`, `start_poll`, `--start-wait-s`).
     Its GET_VERSION call stays parked; it holds nothing and blocks nobody. Why: binding a job to a busy card at its
-    runtime start is a guess it cannot take back, and a job that takes half of its cards and waits for the rest keeps
-    every newcomer off the machine. What must stay true around it:
+    runtime start is a guess it cannot take back, and a job that takes half of its cards and waits for the rest
+    holds cards that nobody is using. What must stay true around it:
     - Only a program known to use cards waits without a limit (`known_as`: the last four sightings of the program,
-      `kinds.json`; the exact command in its container first). A program that only asks never waits; anything else
-      waits `start_wait_s` at most and then gets its order as in 13. One early stop of a known program is not "it
-      only asks" (`aborts`).
+      `kinds.json`; the exact command in its container first, then the program in this container, then anywhere).
+      A program that only asks never waits; anything else waits `start_wait_s` at most and then gets its order as
+      in 13. One early stop of a known program is not "it only asks" (`aborts`).
+    - What a runtime start led to is written down under the right name (`names_of`): the job's program TOGETHER
+      WITH the program of the process that started the runtime, when that is another one (`Job.own`). Scripts run
+      `rocminfo` or an enumerator before they start their own runtime; the helper asks and exits. Written down
+      under the script's name that gave "0, 1, 0, 1": in service scripts that use a card every time were never
+      known as such (they waited a minute at most and were then put behind a busy card as before the rule), and
+      some were taken for programs that only ask. A helper is also remembered by itself (`> rocminfo`), so that
+      it is known under a script never seen.
+    - The same program name is different work in different containers: how many cards and whether it uses any are
+      looked up for this container first (`<container>| <program>`). In service a launcher that starts four
+      workers in one container was expected to take two because it had just started two in another; the job took
+      two free cards and waited at the gate for the other two.
     - The cards a job is let go for are its cards until it has come for them (`kept`, `keep_for`): they do not count
       as free for the next waiting job, and a job that holds nothing does not get them at the gate (`Policy.kept`,
       `mark_kept`). A job that waited at the gate for a card before it was shown to somebody else keeps its turn.
+      Only for a program known to use cards is that long (its loading time); one we cannot tell gets
+      `START_KEEP_NEW_S`. Three in four of those never come: with a minute each, eight parallel compile processes
+      closed the whole empty machine to three real jobs for a minute.
+    - A job that takes fewer cards than it needs and waits at the gate for the rest (its number was guessed too
+      low) holds newcomers back only while it is about to get a card (`Policy.holds_back`), not while it waits
+      behind a running job. Its cards are fixed: free cards that are not among them are of no use to it.
     - A later job may pass an older one that still lacks cards only if that does not delay the older one
       (`start_head`, `may_pass`). Without this the worst replays of real use showed hour-long waits. "Does not
       delay" is exact: with five seconds of grace in "enough cards for both by then", every short job in an endless
@@ -181,6 +198,10 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
 | on a third machine every job waited an extra second for a free card, and two 4-card jobs took overlapping cards | that kernel is built without `CONFIG_PROC_CHILDREN`: the file that lists a process's children does not exist, so "how many processes does this command have" came out as "unknown" | `tests/unit/test_jobs.py` (`descendants`: both ways must agree), `s04_cards` on such a machine |
 | a waiting program with a 20 ms timer of its own lost its turn: the card that became free went to the job behind it | letting a job go acted on the parked call, and that call had just been interrupted (it is made again at once); nothing was fixed for the job | `s12_start` part C, `tests/unit/test_start.py` |
 | in the ten-minute mixed run 4-card jobs waited four to five minutes for free cards while one-card jobs waited seconds | the test "would this later job delay the older one" allowed five seconds of grace; with short jobs arriving all the time each one slipped through | `tests/unit/test_churn.py`, the last-but-one check of `s09_soak` |
+| in service: three jobs waited a minute at their start with all 8 cards empty | eight parallel compile processes of a program not seen before had each initialised the runtime; taken for an 8-card job, and the 8 cards were kept for it for 60 s | `tests/unit/test_start.py` (`keep_for`: 15 s for a program we cannot tell) |
+| in service: scripts that use a card every time were never known as such | each ran a helper first (`rocminfo`) that asked and exited; that was written down as the script's doing, so its record alternated | `s12_start` part F, `tests/unit/test_start.py` (a helper starts the runtime first), `test_jobs.py` (`own`) |
+| in service: a 4-card job took two cards and waited 2 min 39 s at the gate for the other two, four other cards free | "as its program last time" was the launcher's last job anywhere: a 2-card job in another container, a second earlier | `tests/unit/test_start.py` (one program name, different work in different containers) |
+| ... and a one-card job waited 2 min 29 s for an empty card meanwhile | while a job holding cards waited for more, no job holding nothing was started - also on cards that job could never use | `tests/unit/test_policy.py` (a job that holds some of its cards and waits for the rest) |
 | the viewer's memory grew by about 8 MB an hour | names from the driver's process list were never dropped: the kernel keeps them cached and does not ask us to forget them | `tests/unit/test_viewfs.py` (`purge_gone`), `s09_soak` footprint; `HOTDESK_TRACEMALLOC=1` + the viewer's `sizes` command show where memory goes |
 
 ## Pitfalls when testing

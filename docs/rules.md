@@ -22,19 +22,37 @@ still lacks cards, unless that would delay the older one: it goes if it is expec
 before the older one's cards are free anyway, or if there will be enough cards for both.
 - *Who waits.* HotDesk remembers what a program did the last four times it was seen (the
   interpreter with its script or module, or the binary; kept in `kinds.json` next to the status
-  file). A program that used cards every time waits as long as it takes. A program that never
-  used one - it only asks which cards there are - never waits. A program not seen before, or
-  one that does sometimes the one and sometimes the other, waits for `--start-wait-s` (60 s) at
-  most; then its cards are fixed although they are not free, as before this rule.
+  file) - in this container first, then anywhere: `python3 -m pytest` only asks about the cards
+  in one container and runs 4-card tests in the next. A program that used cards every time
+  waits as long as it takes. A program that never used one - it only asks which cards there
+  are - never waits. A program not seen before, or one that does sometimes the one and
+  sometimes the other, waits for `--start-wait-s` (60 s) at most; then its cards are fixed
+  although they are not free, as before this rule.
+- *A helper is not the script that runs it.* Many scripts run `rocminfo` or an enumerator to
+  learn the card model before they start their own GPU runtime: the helper asks and exits, the
+  script uses a card. What a runtime start led to is therefore remembered under the job's
+  program together with the program that started the runtime when that is another one
+  (`python3 /x/test.py > rocminfo`), and for that one also by itself (`> rocminfo`): a helper
+  that only ever asked is known to only ask under any script, and never waits. (Written down
+  as the script's doing, such a script's record read "asked, used a card, asked, used a card":
+  it was never known, in real use.)
 - *How many cards.* What the same command used last time in this container; otherwise one per
   process of the job that runs the same program; for a single process, what its program used
-  the last time it used cards (a launcher is one process when it starts its runtime and four
-  when its workers are up).
+  the last time it used cards - in this container if it was seen here, otherwise anywhere (a
+  launcher is one process when it starts its runtime and four when its workers are up; the same
+  launcher starts two workers in one container and four in the next).
 - *From being let go to the first card.* The program is loading. The cards it was let go for
   are kept for it: other waiting jobs do not count them as free, and a job that comes to the
-  gate for one of them waits. They are kept for twice the time the program needed last time
-  (20 s at least; 60 s for a program not seen before; never longer than `--promise-s`), and for
-  as long as the job is collecting its cards.
+  gate for one of them waits. For a program known to use cards they are kept for twice the time
+  it needed last time (20 s at least; never longer than `--promise-s`), and for as long as the
+  job is collecting its cards. For a program HotDesk cannot tell - not seen before, or sometimes
+  the one and sometimes the other - they are kept for 15 s: in real use three in four of those
+  never came for a card, and most that did came within seconds.
+- *A job that needs more cards than expected* takes what is free and waits at the gate for the
+  rest, holding the others. Jobs that hold nothing stand back for it only for a moment after
+  each card it gets (`--settle`) and while it waits for a card nobody is on. While it waits
+  behind a job that is using the card - that can take minutes - they take the other free cards:
+  its cards are fixed, a free card that is not among them is of no use to it.
 - A container that was given only some of the cards is left out of this rule.
 When a job leaves, the driver clears its memory before giving it back (measured: about 0.03 s
 per GB, 5 s for 150 GB); HotDesk hands the card to the next job only when the driver's own

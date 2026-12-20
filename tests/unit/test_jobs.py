@@ -152,6 +152,11 @@ r = Recognizer(f)
 a, b, c = r.identify(310), r.identify(311), r.identify(410)
 ok &= check("kind of job = the launcher, not the shell wrapping it", a.sig == "python3 unittest.py --tp 4" and a.sig == b.sig)
 ok &= check("a second run of the same command (other shell, other temp file) is the same kind", c.sig == a.sig and c.key != a.key)
+f.add(320, 303, 300, "/opt/rocm/bin/rocminfo")
+h, m = r.identify(320), r.identify(303)
+ok &= check("the program of a job is the launcher's; a worker and a helper it runs (asking for the card model) are told apart from it",
+            a.kind == "python3 unittest.py" and a.own == "python3 worker.py" and h.kind == "python3 unittest.py" and h.own == "rocminfo"
+            and m.kind == m.own == "python3 unittest.py" and h.key == m.key)
 
 # a process that has crashed and whose core dump is still being written (read from /proc/<pid>/status)
 with tempfile.TemporaryDirectory() as d:
