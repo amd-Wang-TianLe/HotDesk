@@ -53,7 +53,9 @@ before the older one's cards are free anyway, or if there will be enough cards f
   each card it gets (`--settle`) and while it waits for a card nobody is on. While it waits
   behind a job that is using the card - that can take minutes - they take the other free cards:
   its cards are fixed, a free card that is not among them is of no use to it.
-- A container that was given only some of the cards is left out of this rule.
+- A container that was given only some of the cards is left out of this rule. So is a job that
+  is on cards already when one of its processes starts a GPU runtime (a helper it runs in
+  mid-run; any process of it after the daemon was replaced): there is nothing to wait for.
 When a job leaves, the driver clears its memory before giving it back (measured: about 0.03 s
 per GB, 5 s for 150 GB); HotDesk hands the card to the next job only when the driver's own
 records show the memory is back.

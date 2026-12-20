@@ -74,6 +74,8 @@ class Config:
     start_wait_s: float = 60.0          # a program not seen before waits this long at most at its runtime start for free
                                         # cards (programs known to use cards wait until there are enough); 0: nobody waits there
     start_age_s: float = 0.0            # a job that has waited this long at its start is not delayed by later ones any more
+    reserve: tuple = ()                 # positions of cards that are given to nobody (a card with memory errors, a card kept
+                                        # for something else): never handed out, last in every job's card order
 
 
 @dataclass
@@ -186,9 +188,11 @@ class Daemon:
         self.ext_mem: dict = {}                       # card -> outside processes holding memory on it without a queue
         self.quiet_s = min(60.0, cfg.idle_lend_s / 2) if cfg.idle_lend_s > 0 else float("inf")
         left = pause.cleanup_leftovers()              # nobody stays held without a gatekeeper that remembers why
+        self.reserved = {c["gpu_id"] for c in self.cards if c["index"] in set(cfg.reserve)}
+        self.policy.external = set(self.reserved)     # from the first call on, not only from the first look at the driver
         self.event("start", cards=[{"index": c["index"], "gpu_id": c["gpu_id"]} for c in self.cards],
                    settle_s=cfg.settle_s, vram_budget_mb=cfg.vram_budget_mb, idle_lend_s=cfg.idle_lend_s,
-                   released_held_jobs=left)
+                   released_held_jobs=left, reserved=sorted(self.index_of[g] for g in self.reserved))
 
     # ---- logging ---------------------------------------------------------------------------
     def event(self, ev: str, **kw) -> None:
@@ -218,6 +222,8 @@ class Daemon:
             if info and kw["job"] in self.job_max:
                 self.demand[(info["container"], info["sig"])] = kw["cards_used"] = self.job_max.pop(kw["job"])
                 o = self.orders.get(kw["job"]) or {}    # (the program that started the runtime, if we still know)
+                if not o.get("used") or o.get("late"):  # an order made when the job was on its cards already (after a restart
+                    o = {}                              # of this daemon, by a helper in mid-run): the cards are not its doing
                 nm = o.get("names") or {"program": info.get("program", ""), "here": f'{info["container"]}| {info.get("program", "")}'}
                 self.aborts.pop(nm["program"], None)
                 self.note_kind([nm["here"], nm["program"], nm.get("starter"), nm.get("kind")], kw["cards_used"], o.get("lead"),
@@ -596,19 +602,22 @@ class Daemon:
         """How many cards this job will take: what the same command used last time in this container;
         otherwise one per process of the same program that the job has started. A lone process may
         be a launcher whose workers are not up yet: then what its program used the last time it was
-        seen using cards - in this container if it was seen here, otherwise anywhere."""
+        seen using cards - in this container if it was seen here, otherwise anywhere. Several
+        processes are taken as they are: the program's history does not overrule them in either
+        direction (a launcher that started four workers every time starts three today; tried on real
+        cards, "it took more every time" made that job wait for a fourth card it never used)."""
         k = self.demand.get((job.container[:12], job.sig))
         if k:
             return k, "remembered"
         n = max(1, self.lookalikes(job.key, pid, waiting_only=False) + 1)
-        if n == 1:                                      # one process so far - or a launcher whose workers are not up yet
-            nm = self.names_of(job)
-            for name in (nm["here"], nm["program"], nm["kind"]):
-                used = [x for x in self.kinds.get(name, ()) if x]
-                if used:                                # (in this container first: the same launcher starts two workers
-                    if used[-1] > 1:                    #  in one container and four in the next)
-                        return used[-1], "as its program last time" + ("" if len(set(used)) == 1 else " (it varies)")
-                    break
+        nm = self.names_of(job)
+        for name in (nm["here"], nm["program"], nm["kind"]):
+            used = [x for x in self.kinds.get(name, ()) if x]
+            if used:                                    # (in this container first: the same launcher starts two workers
+                if n == 1 and used[-1] > 1:             #  in one container and four in the next)
+                    # one process so far - or a launcher whose workers are not up yet
+                    return used[-1], "as its program last time" + ("" if len(set(used)) == 1 else " (it varies)")
+                break
         return n, "counted processes"
 
     # ---- a job is not shown the cards while fewer are free than it needs ---------------------------
@@ -780,7 +789,10 @@ class Daemon:
         job = self.job_of(pid)
         if job is None or not job.container or job.key in self.orders or self.hidden.get(job.container[:12]):
             return False                                # (a container given only some of the cards queues as before)
-        now = time.monotonic()
+        on = self.policy.jobs.get(job.key)
+        if on is not None and on.cards:
+            return False                                # it is on its cards already: we do not know its card order (this
+        now = time.monotonic()                          # daemon was started after it), but there is nothing to wait for
         for s in self.starts:                           # another process of a job that waits already: it waits with it
             if s["key"] == job.key:                     # (a call that a signal interrupted and that was made again takes its old place)
                 s["calls"] = [c for c in s["calls"] if c[1].tid != n.tid] + [(fd, n, pid)]
@@ -885,9 +897,15 @@ class Daemon:
             what = self.known_as(job)
             nm = self.names_of(job)
             keeps = self.cfg.start_wait_s > 0 and not self.hidden.get(job.container[:12])
-            o = self.orders[job.key] = {"order": self.pick_order(job.key), "k": k, "pids": set(), "t": time.monotonic(),
+            order = self.pick_order(job.key)
+            on = self.policy.jobs.get(job.key)
+            held = sorted(self.index_of[g] for g in on.cards if g in self.index_of) if on is not None else []
+            if held:                                    # a job on cards without an order: this daemon was started after it.
+                order = held + [i for i in order if i not in held]     # Its further processes see its cards first; what it
+                k = max(k, len(held))                   # does from here on is not written down as this starter's doing ("late")
+            o = self.orders[job.key] = {"order": order, "k": k, "pids": set(), "t": time.monotonic(),
                                         "program": nm["program"], "cmd": nm["cmd"], "names": nm, "used": False, "seen": what,
-                                        "keep": self.keep_for(job, what) if keeps else 0.0}
+                                        "keep": self.keep_for(job, what) if keeps and not held else 0.0, "late": bool(held)}
             more = {"all_busy_free_in_s": self.last_est} if self.last_est is not None else {}
             self.event("order", job=job.key, order=o["order"], expects_cards=k, how=how, program=nm["program"], seen=what,
                        keeps_s=round(o["keep"]), **more)
@@ -1191,7 +1209,7 @@ class Daemon:
             self.cards_dirty = True
         self.external_pids = ext_pids
         if self.cfg.respect_external:
-            self.policy.set_external(ext)
+            self.policy.set_external(ext | self.reserved)
         for pid, t in list(self.recent_dead.items()):
             if now - t > 5.0:
                 del self.recent_dead[pid]
@@ -1389,6 +1407,7 @@ class Daemon:
         for c in self.cards:
             occ = snap["cards"][c["gpu_id"]]
             out["cards"].append({"index": c["index"], "gpu_id": c["gpu_id"], "external": c["gpu_id"] in snap["external"],
+                                 "reserved": c["gpu_id"] in self.reserved,
                                  "jobs": [{"job": self._name(o["job"]), "pids": o["pids"], "state": o["state"],
                                            "for_s": o["for_s"], "shared": o["shared"],
                                            "idle_s": round(self.idle_for(o["job"], c["gpu_id"], now), 1),

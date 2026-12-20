@@ -10,7 +10,9 @@ become free first. (Once a runtime has read the card list its job cannot change 
      then it is given cards as before; a 4-card job waits until four cards are free
   C  timers and signals while waiting there: a program with a 20 ms timer keeps its place;
      Ctrl-C / kill end a waiting program
-  D  the daemon is replaced while jobs wait: they go on waiting and run when cards are free
+  D  the daemon is replaced while jobs wait: they go on waiting and run when cards are free; a
+     job that is on a card through the replacement runs a query helper afterwards and is not
+     kept waiting for it (the new daemon knows no card order of it - but it is on its card)
   E  every card held by a job that does nothing: the waiting job is let go when a card may be
      lent, and borrows it
   F  a script that runs a helper to ask about the cards before it uses one itself (as scripts
@@ -193,19 +195,30 @@ b.check("C. 事件记录：被结束的两个任务从等待的队伍里去掉�
 
 # ---- D. the daemon is replaced while jobs wait at their start --------------------------------------------------
 P1 = launcher("P1", "hip", "0,1,2,3", 15.0, c1)
-P2 = launcher("P2", "asm", "0,1,2,3", 15.0, c2, at=0.3)
+P2 = launcher("P2", "asm", "0,1,2", 15.0, c2, at=0.3)
+its = b.iters_for("hip", 15.0)                               # RH: on the eighth card; 10 s after its start (the daemon has
+RH = b.add("RH", "hip", c2, iters=its, at=0.3,               # been replaced by then) the same command runs a query helper
+           argv=["bash", "-c", f"/out/build/hip_lcg --label RH --device 0 --n {N} --iters {its} & sleep 10; s=$(date +%s.%N); "
+                 "/out/build/hip_query >/dev/null 2>&1; e=$(date +%s.%N); echo $s $e > /tmp/rh_query; wait"])
 V1 = b.add("V1", "hip", c3, seconds=2.0, device=0, at=2.0)
 V2 = b.add("V2", "py", c3, seconds=2.0, device=0, at=2.0)
-D = [P1, P2, V1, V2]
+D = [P1, P2, RH, V1, V2]
+sh(["docker", "exec", c2, "rm", "-f", "/tmp/rh_query"])
 h = b.start(D)
 b.at(6.5)
 before = b.starting()
+t_swap = time.time()
 b.gate_start(*GATE, keep_events=True)
 time.sleep(2.0)
 after = b.starting()
 b.wait(h, 150)
 b.check_results(D)
 b.lap()
+try:
+    q0, q1 = (float(x) for x in sh(["docker", "exec", c2, "cat", "/tmp/rh_query"]).stdout.split()[:2])
+except ValueError:
+    q0 = q1 = 0.0
+rh_end = end_of(RH)
 p_end = min(first_end(P1), first_end(P2))
 starts = [e for e in b.events_list() if e["ev"] == "start"]
 v_start = [first_start(V1), first_start(V2)]
@@ -214,6 +227,9 @@ b.check("D. 两个任务在等的时候把 daemon 换成新的：新 daemon 接�
 b.check("D. 卡空出来后两个任务各上一张卡，结果正确", all(v > p_end - 0.05 for v in v_start) and max(v_start) - p_end < 4.0
         and b.cards_used("V1") != b.cards_used("V2"),
         f"占卡的任务结束后 {v_start[0] - p_end:.2f} 和 {v_start[1] - p_end:.2f} 秒开始算，用卡 {b.cards_used('V1')} 和 {b.cards_used('V2')}")
+b.check("D. 换 daemon 时已经在卡上的任务，之后又起了一个查卡的小工具（8 张卡全忙、新 daemon 不记得它的卡）：小工具照常答完，没有被当成新来的任务拦住",
+        q1 > q0 > t_swap and q1 - q0 < 3.0 and q1 < rh_end and not [e for e in waits_of("RH")[0] if e["t"] > t_swap],
+        f"小工具用了 {q1 - q0:.2f} 秒，答完时这个任务还要 {rh_end - q1:.1f} 秒才算完" if q0 else "没有读到小工具的起止时间")
 
 # ---- F. a script that asks a helper about the cards first, then uses one --------------------------------------------
 ASKF = "python3 /hd/tests/progs/py_ask_first.py"

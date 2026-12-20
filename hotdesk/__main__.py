@@ -28,7 +28,8 @@ def cmd_daemon(a) -> None:
                  deadlock_s=a.deadlock, vram_budget_mb=a.vram_budget_mb, harness=tuple(a.harness or ()),
                  respect_external=not a.ignore_external, idle_lend_s=a.idle_lend_s,
                  lend_max_mem_pct=a.lend_max_mem_pct, idle_cpu_pct=a.idle_cpu_pct, promise_s=a.promise_s,
-                 start_wait_s=a.start_wait_s)
+                 start_wait_s=a.start_wait_s,
+                 reserve=tuple(int(x) for x in a.reserve_cards.replace(",", " ").split()))
     Daemon(cfg).run()
 
 
@@ -134,7 +135,7 @@ def cmd_status(a) -> None:
     print(f"{'card':>4}  {'state':<9} {'for':>7}  job")
     for c in st["cards"]:
         if not c["jobs"]:
-            print(f"{c['index']:>4}  {'outside' if c['external'] else 'free':<9}")
+            print(f"{c['index']:>4}  {'reserved' if c.get('reserved') else 'outside' if c['external'] else 'free':<9}")
         for j in c["jobs"]:
             state = ("held" if j.get("held") else "lent") if j["state"] == "lent" else "shared" if j["shared"] else "in use"
             print(f"{c['index']:>4}  {state:<9} {_age(j['for_s']):>7}  [{j.get('container', '')}] {j.get('label', '')[:90]}"
@@ -210,6 +211,9 @@ def main() -> None:
                    help="a job is not shown the cards while fewer are free than it needs: a program known to use cards "
                         "waits at its runtime start until there are enough, a program not seen before for this many "
                         "seconds at most, one known to only ask about the cards never (0: nobody waits at the start)")
+    d.add_argument("--reserve-cards", default="", metavar="N[,N...]",
+                   help="positions of cards that are given to nobody (e.g. a card with memory errors): never handed out, "
+                        "last in every job's card order; containers still see them")
     d.set_defaults(fn=cmd_daemon)
     p = sub.add_parser("profile", help="print the seccomp profile for `docker run --security-opt seccomp=`")
     p.add_argument("--socket", default=DEFAULT_SOCKET)

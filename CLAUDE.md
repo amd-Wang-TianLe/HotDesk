@@ -176,6 +176,17 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
     - Our own trouble lets everybody go (`start_flush`: an exception in `start_poll`, no viewer for `NO_VIEWER_S`).
     - A job that was let go must still pass `runtime_call`: its container's view may be changing at that moment (10).
     - Containers that were given only some of the cards (`hidden`) are left out.
+    - A job that is on cards already is never held at a runtime start, and an order made then is not what its cards
+      came from (`late`; `job_done` writes them down under the job's program only). After the daemon has been replaced
+      the running jobs have no order on record: in service a server that had taken its cards 14 s before the
+      replacement waited 70 s for a `rocminfo` of its own, which was taken for a new 4-card job - and the four
+      cards were then written down as that helper's doing.
+    - Several processes of a job that are up are taken as the number of cards it needs; the program's history
+      does not overrule them (`expected_cards`). "It took more every time, so the other workers are on their way"
+      was tried: on real cards a launcher that had started four workers every time started three and waited for
+      a fourth card it never used (`s12_start` part D). Both errors happen in service - a pool of eight workers
+      of which four use a card; workers started one after another - and the first is the dearer one: the job
+      waits for cards it will never take.
     `tools/replay_log.py` feeds a real event log through these very functions on a simulated clock: the way to
     judge a change of the rule before it meets real cards (which card a job gets depends on who came a second
     earlier: it replays several times with jittered pauses; give it `--groups` or it is far too pessimistic).
@@ -201,6 +212,7 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
 | in service: three jobs waited a minute at their start with all 8 cards empty | eight parallel compile processes of a program not seen before had each initialised the runtime; taken for an 8-card job, and the 8 cards were kept for it for 60 s | `tests/unit/test_start.py` (`keep_for`: 15 s for a program we cannot tell) |
 | in service: scripts that use a card every time were never known as such | each ran a helper first (`rocminfo`) that asked and exited; that was written down as the script's doing, so its record alternated | `s12_start` part F, `tests/unit/test_start.py` (a helper starts the runtime first), `test_jobs.py` (`own`) |
 | in service: a 4-card job took two cards and waited 2 min 39 s at the gate for the other two, four other cards free | "as its program last time" was the launcher's last job anywhere: a 2-card job in another container, a second earlier | `tests/unit/test_start.py` (one program name, different work in different containers) |
+| in service, after the daemon was replaced: a server on its four cards waited 70 s for its own `rocminfo`; the helper was then known as "used 4 cards" | the new daemon had no card order of the running job and took the helper's runtime start for a new job; the job's cards were written down under whatever order it had at the end | `s12_start` part D (`RH`), `tests/unit/test_start.py` (a job that is on its cards already) |
 | ... and a one-card job waited 2 min 29 s for an empty card meanwhile | while a job holding cards waited for more, no job holding nothing was started - also on cards that job could never use | `tests/unit/test_policy.py` (a job that holds some of its cards and waits for the rest) |
 | the viewer's memory grew by about 8 MB an hour | names from the driver's process list were never dropped: the kernel keeps them cached and does not ask us to forget them | `tests/unit/test_viewfs.py` (`purge_gone`), `s09_soak` footprint; `HOTDESK_TRACEMALLOC=1` + the viewer's `sizes` command show where memory goes |
 

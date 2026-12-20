@@ -67,6 +67,9 @@ processes in the container, changed files and program output are identical. The 
     ([Putting a task under HotDesk](agents.md)).
   - A container that was given only some of the cards is left out: its jobs queue for the cards
     they named, as before.
+  - After the daemon has been replaced it no longer knows the card order of the jobs that were
+    running: a process such a job starts later sees the job's cards first, in the order of their
+    positions - which need not be the order its earlier processes saw.
   - Measured before this rule, with real agents' rhythm: with 10-12 agents on 8 cards they
     waited about twice as long as they would if a job could take whichever card frees first
     (12 agents: 14 % of their time instead of 7 %; see [operations](operations.md), "How many

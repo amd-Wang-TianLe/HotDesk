@@ -5,7 +5,8 @@ free cards. Programs all written for "card 0" land on different real cards; jobs
 and take the cards that become free; a job that asks for one more card half-way; two multi-card
 jobs starting at the same moment; an 8-card job that arrives while half of the cards are in
 use; with `--start-wait-s 0` (cards fixed at the runtime start, as before that rule): which busy
-card a job is put behind; a container that may only see two cards.
+card a job is put behind; a container that may only see two cards; a card that is given to nobody
+(`--reserve-cards`).
 (More about waiting at the runtime start: s12_start.py.)
 """
 import os
@@ -224,6 +225,29 @@ b.check("H. 只给了 2 张卡的容器：有门卫时程序看到的也正好�
         f"没门卫 {seen0} 张，有门卫 {seen1} 张")
 b.check("H. 它的 3 个任务只用到给它的那 2 张卡，第 3 个排队", uq == [0, 1] and not together([b.span(j) for j in (Q0, Q1, Q2) if b.span(j)]),
         f"用到的物理卡 {uq}")
+
+# I. a card that is given to nobody (--reserve-cards): eight one-card jobs use the other seven, the eighth waits
+b.gate_start("--reserve-cards", "7", keep_events=True)
+b.referee_start()
+R = [b.add(f"R{i}", ("hip", "asm", "bin")[i % 3], (c1, c2)[i % 2], seconds=4.0, device=0) for i in range(8)]
+h = b.start(R)
+b.at(3.0)
+st = b.status()
+st_text = sh(["python3", "-m", "hotdesk", "status"], cwd=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")).stdout
+b.wait(h, 120)
+b.check_results(R)
+b.referee_stop()
+b.check_exclusive()
+ur = sorted({c for j in R for c in b.cards_used(j.label)})
+by_start = sorted((j for j in R if j.result), key=lambda j: j.result["t_loop0"])
+first_end = min(j.result["t_loop0"] + j.result["loop_s"] for j in by_start[:7]) if len(by_start) == 8 else 0.0
+b.check("I. 留出一张卡不分给任何人（--reserve-cards 7）：8 个单卡任务只用另外 7 张卡，7 个同时算，第 8 个等有卡空出来再上",
+        ur == list(range(7)) and len(by_start) == 8 and together([b.span(j) for j in by_start[:7]])
+        and by_start[7].result["t_loop0"] > first_end - 0.05,
+        f"用到的物理卡 {ur}；第 8 个在最早结束的那个之后 {by_start[7].result['t_loop0'] - first_end:.2f} 秒开始算" if len(by_start) == 8 else "")
+b.check("I. 状态里这张卡标着 reserved，上面一直没有任务",
+        [c["index"] for c in st.get("cards", []) if c.get("reserved")] == [7] and not st["cards"][7]["jobs"] and "reserved" in st_text,
+        " / ".join(x.strip() for x in st_text.splitlines() if "reserved" in x))
 errs = [e for e in b.events_list() if e["ev"] in ("error", "view_failed")]
 b.check("整个过程门卫没有报过内部错误", not errs, str(errs[:2]) if errs else "")
 b.cleanup()

@@ -212,6 +212,8 @@ def done(d, pid, cards):
     """The job of this process took `cards` cards and has left them: what the daemon writes down then."""
     key = d.by_pid[pid].key
     d.job_max, d.took, d.ev_file, d.cards_dirty = {key: cards}, {}, io.StringIO(), False
+    if key in d.orders:
+        Daemon.event(d, "card_taken", job=key, card=100)  # (it came for them while this order stood: the daemon notes that)
     Daemon.event(d, "job_done", job=key)
     d.orders.pop(key, None)
 
@@ -296,6 +298,58 @@ d.leads["c4" * 6 + "| python3 -m pytest"] = [30.0]
 d.leads["python3 -m pytest"] = [2.0]
 check("... and so does how long it loads", d.keep_for(J("python3 -m pytest", container="c4" * 6), "real") == 70.0
       and d.keep_for(J("python3 -m pytest", container="c5" * 6), "real") == 20.0)
+# ---- several processes are up, and the program always took more cards than that ------------------------------
+d = daemon()
+PR = "python3 -m pytest > ray::run"
+jr = J("python3 -m pytest", own="ray::run", container="c7" * 6, key=("c7", "s", 1))
+d.looks[jr.key] = 1                                       # two workers are up when the first starts its runtime
+check("two processes of a program never seen: two cards", d.expected_cards(jr, 1) == (2, "counted processes"))
+d.kinds["c7" * 6 + "| " + PR] = [4, 4]
+check("... of a program that took four whenever it was seen here: still two - what can be seen counts (on real cards a launcher that "
+      "had started four workers every time started three, and waited for a fourth card it never used)", d.expected_cards(jr, 1) == (2, "counted processes"))
+d.kinds["c7" * 6 + "| " + PR] = [4, 4]
+d.looks[jr.key] = 7
+check("more processes than it ever took cards: what can be seen", d.expected_cards(jr, 1) == (8, "counted processes"))
+
+# ---- a job that is on its cards already when it starts a runtime (this daemon was started after it) ------------
+d = daemon()
+d.view.call = lambda msg: {}
+SRV = "python3 /x/srv.py"
+d.kinds = {SRV: [4, 4]}
+key = ("c1", "s", 10)
+occupy(d, "other", (2, 5, 6, 7))
+for i in (0, 1, 3, 4):                                    # found on four cards when the daemon started: no card order on record
+    d.policy.adopt(key, 10, 100 + i, time.monotonic())
+h, _ = start(d, 11, SRV, own="rocminfo")                  # ... and now a helper of it asks about the cards
+o = d.orders[key]
+check("a job that is on its cards already is not kept waiting at a runtime start - every card is busy, its program is known to use four "
+      "(in service a server that had its cards when the daemon was replaced waited 70 s for a helper of its own)",
+      not h and not events(d, "start_wait"))
+check("... its own cards come first in what its further processes see, nothing is kept for it",
+      o["order"][:4] == [0, 1, 3, 4] and o["k"] == 4 and o["keep"] == 0.0 and o["late"], str(o["order"]))
+done(d, 11, 4)
+check("... and what the job did is not written down as that helper's doing", not any(">" in k for k in d.kinds)
+      and d.kinds[SRV] == [4, 4, 4] and d.kinds[C1 + "| " + SRV] == [4], str(d.kinds))
+d = daemon()
+d.view.call = lambda msg: {}
+start(d, 10, SRV, own="rocminfo")                         # a helper asks, no card is taken while its order stands ...
+d.job_max, d.took, d.ev_file, d.cards_dirty = {("c1", "s", 10): 2}, {}, io.StringIO(), False
+Daemon.event(d, "job_done", job=("c1", "s", 10))          # ... yet the job is found to have used two (they were taken before)
+check("cards that were not taken under an order are not that order's doing", d.kinds == {SRV: [2], C1 + "| " + SRV: [2]}, str(d.kinds))
+
+# ---- a card that is given to nobody (--reserve-cards) ---------------------------------------------------------
+d = daemon()
+d.view.call = lambda msg: {}
+d.kinds = {"python3 /x/test.py": [1, 1]}
+d.policy.external = {107}                                 # what --reserve-cards 7 does
+check("a reserved card: seven cards to give, it is not free for anybody and comes last in every card order",
+      d.usable_cards() == 7 and 7 not in d.free_cards(("x",), time.monotonic()) and d.pick_order(("x",))[-1] == 7)
+occupy(d, "busy", range(7))
+h, _ = start(d, 10)
+check("with the other seven busy a job waits although the reserved card is empty", h and events(d, "start_wait")[-1]["free"] == 0)
+big, _ = start(d, 20, "python3 /x/test.py", procs=8)
+check("a job of eight processes is not kept at its start for eight cards that will never be free together", not big)
+
 # ---- what happened in service on 2026-12-20, as it would go now ---------------------------------------------
 d = daemon()
 d.view.call = lambda msg: {}
@@ -347,7 +401,9 @@ d.kinds["python3 -m srv"] = [4, 0, 4]
 check("a lone process whose program used 4 cards whenever it used any: 4 (a launcher starts its runtime before its workers are up)",
       d.expected_cards(j, 1) == (4, "as its program last time"))
 d.looks[j.key] = 1
-check("two processes of it are up: what can be seen counts", d.expected_cards(j, 1) == (2, "counted processes"))
+check("two processes of it are up: two - several processes are taken as they are", d.expected_cards(j, 1) == (2, "counted processes"))
+d.looks[j.key] = 4
+check("five processes of it are up: what can be seen counts", d.expected_cards(j, 1) == (5, "counted processes"))
 d.looks[j.key] = 0
 d.kinds["python3 -m srv"] = [2, 8, 2, 4]
 check("a program that used 2, 8, 2 and 4 cards: as last time, and marked as a guess", d.expected_cards(j, 1) == (4, "as its program last time (it varies)"))
@@ -735,7 +791,10 @@ try:
     check("--start-wait-s 0 arrives in the settings", seen["cfg"].start_wait_s == 0.0)
     sys.argv = ["hotdesk", "daemon"]
     cli.main()
-    check("the default is 60 s", seen["cfg"].start_wait_s == 60.0)
+    check("the default is 60 s", seen["cfg"].start_wait_s == 60.0 and seen["cfg"].reserve == ())
+    sys.argv = ["hotdesk", "daemon", "--reserve-cards", "3,5"]
+    cli.main()
+    check("--reserve-cards 3,5 arrives in the settings", seen["cfg"].reserve == (3, 5))
 finally:
     sys.argv, dm.Daemon = old_argv, real
 
