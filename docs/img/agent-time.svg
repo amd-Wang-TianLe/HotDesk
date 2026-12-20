@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 360" width="1040" height="360" role="img" aria-label="Two bars: an agent alone spends 68 percent of its working time thinking, 19 percent in commands that need no card and 14 percent with a job on a card; the cards of its server compute 6 percent of the time and are idle 86 percent">
+<style>
+:root{--bg:#ffffff;--ink:#1f2328;--muted:#59636e;--line:#d1d9e0;--grid:#e6eaef;--idle:#d8dee4;--s1:#257de0;--s2:#f47230;--s3:#00b894}
+@media (prefers-color-scheme: dark){:root{--bg:#0d1117;--ink:#f0f6fc;--muted:#9198a1;--line:#3d444d;--grid:#262c36;--idle:#30363d;--s1:#338ced;--s2:#e76624;--s3:#00a888}}
+text{font-family:-apple-system,"Segoe UI","Noto Sans","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:var(--ink);font-size:13px}
+.h{font-weight:650;font-size:16px}.p{font-weight:650;font-size:14px}.s{fill:var(--muted);font-size:12.5px}.v{font-weight:650;font-size:13px}.m{fill:var(--muted);font-size:11.5px}
+.outer{fill:var(--bg);stroke:var(--line);stroke-width:1.5}.grid{stroke:var(--grid);stroke-width:1}.axis{stroke:var(--line);stroke-width:1.2}
+.ln{fill:none;stroke-width:2;stroke-linejoin:round}.dash{stroke-dasharray:5 4}.dot{stroke:var(--bg);stroke-width:2}.hollow{fill:var(--bg);stroke-width:2}
+.c1{fill:var(--s1)}.c2{fill:var(--s2)}.c3{fill:var(--s3)}.c3l{fill:var(--s3);opacity:.38}.idle{fill:var(--idle)}.l1{stroke:var(--s1)}.l2{stroke:var(--s2)}
+.note{stroke:var(--muted);stroke-width:1.2;fill:none}.zone{fill:var(--s3);opacity:.15}.zt{font-weight:650;font-size:12.5px}
+.lim{stroke:var(--muted);stroke-width:1;stroke-dasharray:3 4}
+</style>
+<rect class="outer" x="8" y="8" width="1024" height="344" rx="14"/>
+<text class="h" x="28" y="40">One agent with an 8-card server to itself</text>
+<text class="s" x="28" y="62">real use, 2026-12-18 / 12-20: 5 agents, each optimising the inference kernels of one large model (3,697 GPU jobs in 48 hours); the average</text>
+<text class="s" x="28" y="80">of the 5</text>
+<text class="p" x="28" y="122">Where its working time goes</text>
+<text class="s" x="28" y="140">of every hour of work: 41 min the model thinks, 11 min commands that need no card run, 8 min a job of it is on a card</text>
+<rect class="c1" x="28.0" y="168" width="662.5" height="26" rx="4"/>
+<rect class="c2" x="692.5" y="168" width="182.3" height="26" rx="4"/>
+<rect class="c3" x="876.8" y="168" width="135.2" height="26" rx="4"/>
+<path class="note" d="M876.8,163 v-6 h135.2 v6"/>
+<text class="v" x="944.4" y="151" text-anchor="middle">only this needs a card</text>
+<rect class="c1" x="28.0" y="207" width="11" height="11" rx="2"/>
+<text x="44.0" y="217">the model thinking and writing  <tspan class="v">68%</tspan></text>
+<rect class="c2" x="347.8" y="207" width="11" height="11" rx="2"/>
+<text x="363.8" y="217">commands that need no card: compiling, building, editing  <tspan class="v">19%</tspan></text>
+<rect class="c3" x="857.0" y="207" width="11" height="11" rx="2"/>
+<text x="873.0" y="217">a job on a card  <tspan class="v">14%</tspan></text>
+<text class="p" x="28" y="258">What the 8 cards of its server do meanwhile</text>
+<text class="s" x="28" y="276">share of the time, all 8 cards</text>
+<rect class="c3" x="28.0" y="290" width="54.9" height="26" rx="4"/>
+<rect class="c3l" x="84.9" y="290" width="81.3" height="26" rx="4"/>
+<rect class="idle" x="168.2" y="290" width="843.8" height="26" rx="4"/>
+<rect class="c3" x="28.0" y="329" width="11" height="11" rx="2"/>
+<text x="44.0" y="339">computing  <tspan class="v">6%</tspan></text>
+<rect class="c3l" x="333.3" y="329" width="11" height="11" rx="2"/>
+<text x="349.3" y="339">in a job's hands, not computing (loading, copying)  <tspan class="v">8%</tspan></text>
+<rect class="idle" x="937.0" y="329" width="11" height="11" rx="2"/>
+<text x="953.0" y="339">idle  <tspan class="v">86%</tspan></text>
+</svg>

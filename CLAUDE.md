@@ -257,10 +257,13 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
 
 - `README*.md` is for users: what it is in a few lines, the picture, the quick start. Details go
   to `docs/` (English) and `docs/zh-CN/` (Chinese); keep the two languages in step.
-- The README picture is generated: edit `tools/make_diagram.py`, run it, commit the SVGs.
-- The chart at the top of the README (what sharing one machine buys), the text and tables under it, and the page
-  `docs/benefit.md` (`docs/zh-CN/benefit.md`) are generated too: `tools/make_sharing_chart.py` reads `docs/data/sharing.json`
-  (numbers from real use; the teams are named A, B, ... there, no machine, project or model names) and rewrites the block
-  between the `sharing` markers in both READMEs and both pages. Do not edit them by hand; new numbers go into the JSON.
+- The README picture "how it runs" is generated: edit `tools/make_diagram.py`, run it, commit the SVGs. It shows three
+  layers: the 8-card server every agent sees, HotDesk in between (who is on the cards, who queues, who is next), the real cards.
+- The two charts at the top of the README (an agent alone on a server; several agents sharing one), the few lines between
+  them with the advice on how many agents to put on a machine, and the page `docs/benefit.md` (`docs/zh-CN/benefit.md`) are
+  generated too: `tools/make_sharing_chart.py` reads `docs/data/sharing.json` (numbers from real use; the agents are named
+  A, B, ... there, no machine, project or model names) and rewrites the block between the `sharing` markers in both READMEs
+  and both pages. Do not edit them by hand; new numbers go into the JSON. The README keeps to pictures and a few lines;
+  tables belong on the page.
 - Numbers quoted in `docs/testing.md` come from result files of a real run; update them from a
   run, do not estimate.

@@ -7,53 +7,32 @@ the programs they run stay as they are - containers are started with one extra o
 [中文](README.zh-CN.md)
 
 <!-- sharing:begin (written by tools/make_sharing_chart.py) -->
-![What sharing one machine buys: an agent needs a card for an eighth of its working time, so several teams fit on one machine](docs/img/sharing.svg)
+**Why share.** An agent that has an 8-card server to itself needs a card for 14 % of its working time; the cards of its server are idle 86 % of the time.
 
-Measured in real use (2026-12-18 / 12-20, one server with 8 x MI300X, 48 hours): 5 agent teams, each optimising the inference kernels of one
-large model - 111 agents over the two days (60 sessions and 51 sub-agents, about 10 at work at any moment) - ran 3,697 GPU jobs
-on 1 to 8 cards through one HotDesk.
+![One agent with a server to itself: where its working time goes, and what the cards do meanwhile](docs/img/agent-time.svg)
 
-**An agent needs a card for about an eighth of its working time.** Without sharing it keeps its cards for all of it.
+**What sharing changes.** Measured in real use (2026-12-18 / 12-20): 5 agents shared one server through HotDesk for 48 hours and ran 3,697 GPU jobs.
 
-| where the agents' working time went | hours | share |
-|---|---|---|
-| the model thinking and writing | 298 | 65 % |
-| commands that need no card: compiling, building, editing, moving files | 82 | 18 % |
-| a job of theirs on a card (the card computes for 43 % of that) | 61 | 13 % |
-| waiting for a card | 19 | 4 % |
+![Several agents sharing one server: cards in use, time lost waiting, how long a GPU job waits, jobs per hour](docs/img/sharing.svg)
 
-**So several teams fit on one machine**, and each pays a few percent of its time:
+**Advice: 3 to 4 agents on one 8-card server.**
 
-| teams sharing the machine | cards in a job's hands | cards computing | a GPU job waits on average | working time the agents lose waiting |
-|---|---|---|---|---|
-| 1 (a machine each) | 14 % (3-31 %) | 6 % (0-16 %) | 1 s (0-6 s) | 0.4 % (0.0-2.1 %) |
-| 2 | 22 % (7-43 %) | 9 % (1-19 %) | 4 s (0-17 s) | 1.1 % (0.0-4.5 %) |
-| 3 | 31 % (18-42 %) | 13 % (4-19 %) | 8 s (0-21 s) | 2.0 % (0.1-4.8 %) |
-| 4 | 40 % (28-46 %) | 17 % (9-20 %) | 14 s (3-22 s) | 3.2 % (0.5-5.3 %) |
-| 5 (as it ran) | 48 %, measured 51 % | 20 % | 24 s, measured 19 s | 5.3 %, measured 4.2 % |
+- 3-4 agents: the cards are in a job's hands 31-40 % of the time (alone: 14 %), and an agent loses 2-3 % of its working time waiting for a card.
+- 5 is the limit (5 % lost, the busiest agent 9 %); from 6 on, add a server.
+- Mix light and heavy agents (alone, the heaviest one here keeps 24 % of a server busy); watch `hotdesk load` - under 5 % of the agents' time spent waiting there is room,
+  over 10 % move one out; take numbers that must be exact on a machine that is not shared at that moment.
 
-Each row replays the GPU jobs the teams really ran, for every choice of that many teams, through the rules of the HotDesk version
-in service (mean, lowest-highest); the last row is set against what was measured. In the team with the most detailed records
-compiling and other card-less commands took 10 % of the agents' time and their jobs were on cards for 14 %.
-How this was measured and the numbers per team: [What sharing buys](docs/benefit.md).
+Per agent, and how this was measured: [What sharing buys](docs/benefit.md).
 <!-- sharing:end -->
 
-- **The problem**: several agents (Claude Code, Codex, Gemini CLI, or a home-made workflow) write
-  scripts, compile and run on GPUs on the same machine. If all of them use "card 0" they get in
-  each other's way and the timings are useless; with one fixed card each, the cards sit idle
-  most of the time.
-- **What it does**: at the moment a program **starts on the GPU**, if fewer cards are free than
-  it needs, that one call waits until there are enough - the program only sees a slow call, and
-  holds no card while it waits. Importing, configuring and compiling never hold a card.
-- **How cards are shared**: one command is one job; a card belongs to one job at a time; a job
-  takes as many cards as its code uses, whichever are free. Python, HIP C++, assembly kernels
-  and prebuilt binaries are all covered; status queries (`rocm-smi` ...) never queue.
-- **What a container sees**: every command sees all cards of the machine, all of them looking
-  idle, numbered from 0 (its own numbering). So different containers, and different agents in
-  one container, all just say "card 0" without agreeing on anything; which real card a job
-  lands on, and whether it has to wait, is decided by HotDesk.
+**How.** HotDesk is a layer between the agents and the cards: every agent sees a whole idle 8-card server of
+its own and just says "card 0"; at the moment a job **really starts on the GPU**, HotDesk puts it on free real
+cards, and when there are not enough, that one call waits - holding no card. Thinking and compiling never hold a card.
 
 ![How HotDesk runs on a server](docs/img/how-it-runs.svg)
+
+Python, HIP C++, assembly kernels and prebuilt binaries are all covered; status queries (`rocm-smi` ...) never
+queue. The rules in detail: [docs/rules.md](docs/rules.md).
 
 ## Quick start
 
@@ -214,7 +193,7 @@ docker stop -t 30 hotdesk && docker rm hotdesk    # way one (stop, not rm -f: it
 | Putting a task under HotDesk: starting the containers, what to tell the agents, tests that keep a card briefly | [docs/agents.md](docs/agents.md) |
 | Options | [docs/configuration.md](docs/configuration.md) |
 | What a container can notice; known limits | [docs/limits.md](docs/limits.md) |
-| What sharing one machine buys: where the agents' time goes, one to five teams on one machine (measured in real use) | [docs/benefit.md](docs/benefit.md) |
+| What sharing one machine buys: where the time of an agent alone on a server goes, and one to eight agents on one machine (measured in real use) | [docs/benefit.md](docs/benefit.md) |
 | What was tested, results and measured numbers | [docs/testing.md](docs/testing.md) |
 | What supporting another device (NVIDIA, NPU) takes | [docs/devices.md](docs/devices.md) |
 | Before changing code in this repository (for developers and agents) | [CLAUDE.md](CLAUDE.md) |
