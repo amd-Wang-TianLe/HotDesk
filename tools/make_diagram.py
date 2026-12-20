@@ -3,7 +3,7 @@
 
     python3 tools/make_diagram.py        ->  docs/img/how-it-runs.svg, docs/img/how-it-runs.zh-CN.svg
 
-Top: the real cards and which job is on each. Middle: HotDesk, with the queue of every card.
+Top: the real cards and which job is on each. Middle: HotDesk, with the jobs that wait for cards.
 Bottom: the containers; for every command the eight cards as that command sees them (its own
 numbering from 0) and which real cards it landed on. One SVG per language, same layout; colours
 follow the reader's light / dark setting.
@@ -16,12 +16,12 @@ T = {
     "zh-CN": dict(
         server="一台 GPU 服务器", sketch="示意图：8 张卡、3 个容器、4 个 agent",
         real="实体显卡", real_sub="8 张，真的硬件", card="显卡 {}",
-        hd="HotDesk", hd_sub="门 + 每张卡的队", nowait="没人等", waits="{} 在等",
-        rule1="每条命令第一次真正要用卡时先到这里：卡空着就放行；被占着就排队，轮到了自动继续。",
-        rule2="放行之后任务直接在卡上算，不再经过 HotDesk；算完，卡自动收回给下一个。import、配置、编译都不排队。",
+        hd="HotDesk", hd_sub="门 + 等卡的队", nowait="等的时候不占卡；哪 4 张先空出来就用哪 4 张", waits="{} 在等 4 张空卡",
+        rule1="每条命令开始用显卡时先到这里：空卡够它要的张数就放行，用的就是这几张；不够就先等着，够了自动继续。",
+        rule2="放行之后任务直接在卡上算，不再经过 HotDesk；算完，卡自动收回给下一个。import、配置、编译都不占卡。",
         c="容器 {}", unchanged="镜像、程序、环境变量都不用改", sees="这条命令看到的 8 张卡",
         uses="用它的 {} → 实体卡 {}", running="在算",
-        want="要用它的 0–3，现在没有 4 张空卡", queued="在门口排队，轮到自动继续",
+        want="要 4 张卡，现在一张空的也没有", queued="先等着，卡够了自动继续",
         same="同一个容器里的两个 agent：各自的命令是各自的任务，不用互相商量谁用哪张",
         two="同一个 agent 并行发的两条命令，也是两个任务",
         foot="每条命令看到的都是 8 张“空着”的卡，都从 0 开始编号：那是它自己的编号，不是实体卡的编号；别人在用的卡，在它眼里也是空的。",
@@ -29,13 +29,13 @@ T = {
     "en": dict(
         server="One GPU server", sketch="sketch: 8 cards, 3 containers, 4 agents",
         real="Real cards", real_sub="8, the hardware", card="Card {}",
-        hd="HotDesk", hd_sub="gate + queues", nowait="nobody waits", waits="{} waits",
-        rule1="Every command comes here when it first really uses a card: card free - go on; card in use - queue until it is its turn.",
+        hd="HotDesk", hd_sub="gate + queue", nowait="holds no card meanwhile; takes the first 4 that become free", waits="{} waits for 4 free cards",
+        rule1="Every command comes here when it starts on the GPU: enough free cards for it - go on with those; not enough - wait until there are.",
         rule2="Once let through, a job computes directly on the card, not via HotDesk; when it is done, the card goes to the next one.",
-        rule3="Import, configuration and compilation never queue.",
+        rule3="Import, configuration and compilation never hold a card.",
         c="Container {}", unchanged="image, programs, environment: unchanged", sees="the 8 cards this command sees",
         uses="its {} → real {}", running="computing",
-        want="wants its 0-3: no 4 cards free now", queued="queued at the gate",
+        want="needs 4 cards: none is free now", queued="waits, goes on by itself",
         same="Two agents in one container: each one's command is a job of its own; they need not agree on who uses which card",
         two="Two commands that one agent issues in parallel are two jobs as well",
         foot="Every command sees 8 idle cards numbered from 0 (its own numbering, not the real cards'); cards used by other jobs look idle to it too.",
@@ -126,12 +126,10 @@ def draw(lang):
     o.append(f'<rect class="hd" x="28" y="150" width="{W - 44}" height="{band_h}" rx="10"/>')
     o.append(f'<text class="h acc" x="42" y="184">{esc(t["hd"])}</text>')
     o.append(f'<text class="s" x="42" y="203">{esc(t["hd_sub"])}</text>')
-    for i in range(8):
-        o.append(f'<rect class="slot" x="{cx[i]}" y="166" width="{CW}" height="46" rx="8"/>')
-        if i < 4:                                        # the 4-card job of agent D waits for these
-            waitchip(cx[i] + (CW - 14 - tw(t["waits"].format("D"), 12.4)) / 2, 194, t["waits"].format("D"))
-        else:
-            o.append(f'<text class="s" x="{cx[i] + CW / 2}" y="194" text-anchor="middle">{esc(t["nowait"])}</text>')
+    # one waiting line for the machine: the 4-card job of agent D waits until four cards are free
+    o.append(f'<rect class="slot" x="{cx[0]}" y="166" width="{cx[7] + CW - cx[0]}" height="46" rx="8"/>')
+    waitchip(cx[0] + 14, 194, t["waits"].format("D"))
+    o.append(f'<text class="s" x="{cx[0] + 14 + tw(t["waits"].format("D"), 12.4) + 14 + 14:.0f}" y="194">{esc(t["nowait"])}</text>')
     for k, ln in enumerate(rules):
         o.append(f'<text class="t" x="42" y="{236 + 18 * k}">{esc(ln)}</text>')
     y0 = 150 + band_h + 34                               # top of the containers

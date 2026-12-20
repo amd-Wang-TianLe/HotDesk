@@ -29,9 +29,9 @@ measured. 3 of the 162 jobs waited at all, the longest 7 minutes. How full a mac
   scripts, compile and run on GPUs on the same machine. If all of them use "card 0" they get in
   each other's way and the timings are useless; with one fixed card each, the cards sit idle
   most of the time.
-- **What it does**: at the moment a program **first really uses a card**, if another job is on
-  that card, that one call waits until the card is free - the program only sees a slow call.
-  Importing, configuring and compiling never queue.
+- **What it does**: at the moment a program **starts on the GPU**, if fewer cards are free than
+  it needs, that one call waits until there are enough - the program only sees a slow call, and
+  holds no card while it waits. Importing, configuring and compiling never hold a card.
 - **How cards are shared**: one command is one job; a card belongs to one job at a time; a job
   takes as many cards as its code uses, whichever are free. Python, HIP C++, assembly kernels
   and prebuilt binaries are all covered; status queries (`rocm-smi` ...) never queue.

@@ -47,6 +47,7 @@ card  state         for  job
    3  free
 waiting:
    card 0       3s  [5d0c7a9e1b22] python3 tune.py
+   4 free cards   1m10s  [9b1e0c44a2f7] python3 -m serve --tp 4
 ```
 
 | 状态 | 意思 |
@@ -57,7 +58,7 @@ waiting:
 | `lent` | 这个任务占着卡但很久没动静，卡已经借给了别的任务 |
 | `held` | 卡借出去之后它又要用，而借用的任务还没走：它被按住，对方走了自动继续 |
 | `shared` | 两个任务确实在共用这张卡（多卡任务互相等时由 HotDesk 放行的） |
-| `waiting:` | 在门口等的任务、等哪张卡、等了多久 |
+| `waiting:` | 在等的任务和等了多久。`card N`：卡已经给它定好了，它在门口等这一张。`N free cards`：空卡不够它要的张数，还没给它定卡（它在启动运行库那一步等着，不占卡），哪几张先空出来就用哪几张 |
 
 方括号里是容器 ID 的前 12 位，后面是这条命令。加 `--json` 得到完整内容。
 
@@ -124,6 +125,7 @@ last 10 min   cards with a job on them: 89 % of the time   (per card: 100 90 91 
 一次重启一个进程，不要整个停掉。`daemon` 可以随时重启（结束它，`up` 会自动拉起新的）。
 `viewer` 正常结束（不带 `-9`）时会先告诉 daemon，由 daemon 等各容器里没有程序在读卡列表时把视图收走，它再退出；
 这期间启动的程序只是在门口多等一下（实测密集启动的 300 个任务全部正常，最长等 1.1 秒）。
+换 daemon 时正在等空卡的任务，在新 daemon 下接着等；它对各个程序的了解（哪些用卡、用几张、加载多久）存在 `/run/hotdesk/kinds.json` 里，重启不丢——想让它忘掉就删这个文件。
 `keeper` 结束后新 keeper 起来之前的不到 1 秒里，对归它管的容器新发的 `docker exec` 会被拒绝，挑没人发命令的时候做。
 换了代码之后，依次结束 `daemon`、`viewer`、`keeper` 这三个进程（比如 `sudo pkill -f 'hotdesk daemon'`），每结束一个，等 `up` 打印出它 `is up` 再下一个；它们会用新代码起来。
 

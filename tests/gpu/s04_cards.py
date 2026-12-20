@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Scenario "which cards": jobs do not say how many cards they need or which ones; they take
 free cards. Programs all written for "card 0" land on different real cards; jobs of 1, 2, 4 and
-8 cards mix; when cards run out jobs queue; a job that asks for one more card half-way; two
-multi-card jobs starting at the same moment; a job that arrives when every card is busy; a
-container that may only see two cards.
+8 cards mix; when cards run out jobs wait (at the start of their GPU runtime, holding nothing)
+and take the cards that become free; a job that asks for one more card half-way; two multi-card
+jobs starting at the same moment; an 8-card job that arrives while half of the cards are in
+use; with `--start-wait-s 0` (cards fixed at the runtime start, as before that rule): which busy
+card a job is put behind; a container that may only see two cards.
+(More about waiting at the runtime start: s12_start.py.)
 """
 import os
 import sys
@@ -66,8 +69,8 @@ b.check("B. 10 个单卡任务抢 8 张卡：先到的 8 个各占一张不同�
         len({tuple(used[j.label]) for j in first8}) == 8 and together([b.span(j) for j in first8]),
         "先上卡的 8 个：" + ", ".join(f"{j.label}→卡{used[j.label]}" for j in first8))
 ends = sorted(b.span(j)[1] for j in first8)
-b.check("B. 多出来的 2 个在门口等，有卡空出来就上", len(rest) == 2 and all(j.result["t_loop0"] > ends[0] - 0.05 for j in rest),
-        "; ".join(f"{j.label} 等了 {j.result['first_use_s']:.1f} 秒，用卡{used[j.label]}" for j in rest))
+b.check("B. 多出来的 2 个等着（不占卡），有卡空出来就上", len(rest) == 2 and all(j.result["t_loop0"] > ends[0] - 0.05 for j in rest),
+        "; ".join(f"{j.label} 第一张卡空出来后 {j.result['t_loop0'] - ends[0]:.1f} 秒开始算，用卡{used[j.label]}" for j in rest))
 b.check("B. 多出来的 2 个没有挤在同一张卡后面", len(rest) == 2 and used[rest[0].label] != used[rest[1].label],
         f"{rest[0].label}→卡{used[rest[0].label]}，{rest[1].label}→卡{used[rest[1].label]}" if len(rest) == 2 else "")
 b.notes["B"] = [dict(j.result, card=used[j.label]) for j in order]
@@ -128,25 +131,47 @@ b.check("E. 两个 4 卡任务同时起：各自的 4 个进程拿到 4 张不�
 b.check("E. 两个任务同时在算（各用一半的卡）", together(spans(E1) + spans(E2)),
         f"最长等待 E1 {max(r['first_use_s'] for r in E1.results()):.1f} 秒，E2 {max(r['first_use_s'] for r in E2.results()):.1f} 秒")
 
-# F. an 8-card job arrives while 4 cards are in use; a small job arriving after it must not jump ahead
-L = launcher("L", "hip", "0,1,2,3", 6.0, c1)
+# F. an 8-card job arrives while 4 cards are in use. It is not shown the cards yet: it waits at the start of its
+#    GPU runtime, holding nothing, and takes all eight when the first job is done. A small job that arrives while
+#    it waits must not delay it (it may use a free card meanwhile if it is done in time, or it runs afterwards).
+L = launcher("L", "hip", "0,1,2,3", 8.0, c1)
 T8 = launcher("T8", "asm", "0,1,2,3,4,5,6,7", 3.0, c2, at=1.5)
 S = b.add("S", "py", c1, seconds=2.0, device=0, at=3.0)
-b.run(jobs=[L, T8, S])
+h = b.start([L, T8, S])
+b.at(4.5)
+waiting, on_cards = b.starting(), [x for labs in b.occupied().values() for x in labs]
+b.wait(h, 120)
 b.check_results([L, T8, S])
 b.lap()
 l_end = max(s[1] for s in spans(L)) if spans(L) else 0
 t_start = sorted(s[0] for s in spans(T8))
-early, late = [t for t in t_start if t < l_end - 0.05], [t for t in t_start if t >= l_end - 0.05]
-b.check("F. 8 卡任务来的时候有 4 张卡被占：它的 4 个进程先用上空着的 4 张，另外 4 个等前一个任务结束才上",
-        len(early) == 4 and len(late) == 4 and max(late) - l_end < 1.5,
-        f"前一个任务结束后 {min(late) - l_end:.2f} 到 {max(late) - l_end:.2f} 秒，后 4 个进程开始算" if late else "")
+t8_end = max(s[1] for s in spans(T8)) if spans(T8) else 0
+b.check("F. 8 卡任务来的时候有 4 张卡被占：它先不占卡，在起 GPU 运行库那一步等着",
+        waiting.get("T8") == 8 and "T8" not in on_cards and on_cards.count("L") == 4,
+        f"它来了 3 秒后：在等的任务 {waiting}，卡上的任务 {sorted(set(on_cards))}")
+b.check("F. 前一个任务结束后它的 8 个进程一起上卡（没有先占一半再等另一半）",
+        len(t_start) == 8 and t_start[0] > l_end - 0.05 and t_start[-1] - l_end < 4.0,
+        f"前一个任务结束后 {t_start[0] - l_end:.2f} 到 {t_start[-1] - l_end:.2f} 秒，8 个进程开始算" if t_start else "")
 u_l, u_t = b.cards_used("L"), b.cards_used("T8")
-b.check("F. 8 卡任务最终用满 8 张卡，其中 4 张是前一个任务让出来的", u_t == list(range(8)) and len(u_l) == 4, f"前一个任务用卡{u_l}")
-u_s = b.cards_used("S")
-b.check("F. 在它后面来的小任务没有去占它还在等的那 4 张卡（用的是它已经用完让出来的卡），也没有拖慢它",
-        bool(S.result) and len(u_s) == 1 and not set(u_s) & set(u_l) and max(late) - l_end < 1.5,
-        f"小任务用卡{u_s}，等了 {S.result['first_use_s']:.1f} 秒" if S.result else "")
+b.check("F. 8 卡任务用满 8 张卡，其中 4 张是前一个任务让出来的", u_t == list(range(8)) and len(u_l) == 4, f"前一个任务用卡{u_l}")
+u_s, sp_s = b.cards_used("S"), b.span(S)
+before = bool(sp_s) and sp_s[1] < t_start[0] + 0.05 if t_start else False
+after = bool(sp_s) and sp_s[0] > t8_end - 0.05
+b.check("F. 在它后面来的小任务没有把它拖住（要么用空卡赶在它之前跑完，要么等它跑完再上）：前一个任务结束后几秒内它的 8 个进程都上了卡",
+        bool(S.result) and len(u_s) == 1 and (before or after) and (not before or not set(u_s) & set(u_l)) and bool(t_start) and t_start[-1] - l_end < 4.0,
+        (f"小任务用卡{u_s}，" + ("在 8 卡任务上卡之前就跑完了" if before else f"8 卡任务跑完后 {sp_s[0] - t8_end:.1f} 秒开始算")
+         + f"；8 卡任务在前一个任务结束后 {t_start[-1] - l_end:.1f} 秒全部上卡") if sp_s and t_start else "")
+se = b.start_events("T8")
+sw, sg = [e for e in se if e["ev"] == "start_wait"], [e for e in se if e["ev"] == "start_go"]
+took = [e["t"] for e in b.events_list() if e["ev"] == "card_taken" and sw and e.get("job") == sw[0]["job"]]
+b.check("F. 事件记录：它等的是 8 张空卡（当时空着 4 张），等到卡空了才被放行，放行之前没有占过任何一张卡",
+        len(sw) == 1 and sw[0]["needs"] == 8 and sw[0]["free"] == 4 and len(sg) == 1 and sg[0]["why"] == "cards free" and bool(took) and min(took) > sg[0]["t"],
+        f"等了 {sg[0]['waited']:.1f} 秒；被归为“{sw[0]['seen']}”" if sw and sg else str(se[:2]))
+
+# From here on the daemon runs with --start-wait-s 0: nobody waits at the runtime start, cards are fixed there as
+# before that rule. It still decides which busy card a job is put behind - for programs not seen before once their
+# time at the start is up, and where an administrator has switched the waiting off.
+b.gate_start("--start-wait-s", "0", keep_events=True)
 
 # G. every card is busy when a job arrives. It cannot change cards once its runtime has started, so which busy
 #    card it is put behind is its whole wait: it must be the one expected to be free first, not the first by position.

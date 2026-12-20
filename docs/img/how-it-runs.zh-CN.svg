@@ -74,29 +74,13 @@ text{font-family:-apple-system,"Segoe UI","Noto Sans","PingFang SC","Microsoft Y
 <line class="link" x1="972.0" y1="126" x2="972.0" y2="166"/>
 <rect class="hd" x="28" y="150" width="996" height="122" rx="10"/>
 <text class="h acc" x="42" y="184">HotDesk</text>
-<text class="s" x="42" y="203">门 + 每张卡的队</text>
-<rect class="slot" x="150" y="166" width="104" height="46" rx="8"/>
-<rect class="waitc" x="175.656" y="180" width="53" height="20" rx="10"/>
-<text class="waitt" x="182.656" y="194">D 在等</text>
-<rect class="slot" x="260" y="166" width="104" height="46" rx="8"/>
-<rect class="waitc" x="285.656" y="180" width="53" height="20" rx="10"/>
-<text class="waitt" x="292.656" y="194">D 在等</text>
-<rect class="slot" x="370" y="166" width="104" height="46" rx="8"/>
-<rect class="waitc" x="395.656" y="180" width="53" height="20" rx="10"/>
-<text class="waitt" x="402.656" y="194">D 在等</text>
-<rect class="slot" x="480" y="166" width="104" height="46" rx="8"/>
-<rect class="waitc" x="505.656" y="180" width="53" height="20" rx="10"/>
-<text class="waitt" x="512.656" y="194">D 在等</text>
-<rect class="slot" x="590" y="166" width="104" height="46" rx="8"/>
-<text class="s" x="642.0" y="194" text-anchor="middle">没人等</text>
-<rect class="slot" x="700" y="166" width="104" height="46" rx="8"/>
-<text class="s" x="752.0" y="194" text-anchor="middle">没人等</text>
-<rect class="slot" x="810" y="166" width="104" height="46" rx="8"/>
-<text class="s" x="862.0" y="194" text-anchor="middle">没人等</text>
-<rect class="slot" x="920" y="166" width="104" height="46" rx="8"/>
-<text class="s" x="972.0" y="194" text-anchor="middle">没人等</text>
-<text class="t" x="42" y="236">每条命令第一次真正要用卡时先到这里：卡空着就放行；被占着就排队，轮到了自动继续。</text>
-<text class="t" x="42" y="254">放行之后任务直接在卡上算，不再经过 HotDesk；算完，卡自动收回给下一个。import、配置、编译都不排队。</text>
+<text class="s" x="42" y="203">门 + 等卡的队</text>
+<rect class="slot" x="150" y="166" width="874" height="46" rx="8"/>
+<rect class="waitc" x="164" y="180" width="111" height="20" rx="10"/>
+<text class="waitt" x="171" y="194">D 在等 4 张空卡</text>
+<text class="s" x="289" y="194">等的时候不占卡；哪 4 张先空出来就用哪 4 张</text>
+<text class="t" x="42" y="236">每条命令开始用显卡时先到这里：空卡够它要的张数就放行，用的就是这几张；不够就先等着，够了自动继续。</text>
+<text class="t" x="42" y="254">放行之后任务直接在卡上算，不再经过 HotDesk；算完，卡自动收回给下一个。import、配置、编译都不占卡。</text>
 <rect class="box" x="28" y="306" width="446" height="318" rx="10"/>
 <text class="h" x="42" y="331">容器 1</text>
 <text class="s" x="103" y="331">镜像、程序、环境变量都不用改</text>
@@ -223,9 +207,9 @@ text{font-family:-apple-system,"Segoe UI","Noto Sans","PingFang SC","Microsoft Y
 <text class="sqt" x="922" y="442" text-anchor="middle">6</text>
 <rect class="sq" x="935" y="428" width="20" height="20" rx="4"/>
 <text class="sqt" x="945" y="442" text-anchor="middle">7</text>
-<text class="t" x="774" y="468">要用它的 0–3，现在没有 4 张空卡</text>
-<rect class="waitc" x="774" y="478" width="163" height="20" rx="10"/>
-<text class="waitt" x="781" y="492">在门口排队，轮到自动继续</text>
+<text class="t" x="774" y="468">要 4 张卡，现在一张空的也没有</text>
+<rect class="waitc" x="774" y="478" width="150" height="20" rx="10"/>
+<text class="waitt" x="781" y="492">先等着，卡够了自动继续</text>
 <text class="t" x="28" y="648">每条命令看到的都是 8 张“空着”的卡，都从 0 开始编号：那是它自己的编号，不是实体卡的编号；别人在用的卡，在它眼里也是空的。</text>
 <text class="s" x="28" y="680">起容器时唯一多出来的参数</text>
 <rect class="gate" x="28" y="690" width="996" height="36" rx="8"/>

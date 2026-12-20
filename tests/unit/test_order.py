@@ -43,6 +43,9 @@ class Books:
     def free_in(self, *a, **kw):                         # (the tests below that are about busy cards use the real books)
         return 0.0
 
+    def assembling(self, j, now):                        # (nobody is in the middle of taking its cards)
+        return False
+
 
 def daemon(promise_s, n=4):
     d = object.__new__(Daemon)                           # the ordering rule only: no devices, no sockets
@@ -51,7 +54,7 @@ def daemon(promise_s, n=4):
     d.index_of = {100 + i: i for i in range(n)}
     d.policy = Books(n)
     d.drain, d.orders, d.act, d.quiet_s = {}, {}, {}, 5.0
-    d.recent, d.usual, d.jobinfo = [], {}, {}
+    d.recent, d.usual, d.jobinfo, d.took_kind = [], {}, {}, {}
     return d
 
 

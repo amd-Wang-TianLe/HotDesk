@@ -27,7 +27,8 @@ def cmd_daemon(a) -> None:
                  state_dir=a.state_dir, events=a.events, settle_s=a.settle,
                  deadlock_s=a.deadlock, vram_budget_mb=a.vram_budget_mb, harness=tuple(a.harness or ()),
                  respect_external=not a.ignore_external, idle_lend_s=a.idle_lend_s,
-                 lend_max_mem_pct=a.lend_max_mem_pct, idle_cpu_pct=a.idle_cpu_pct, promise_s=a.promise_s)
+                 lend_max_mem_pct=a.lend_max_mem_pct, idle_cpu_pct=a.idle_cpu_pct, promise_s=a.promise_s,
+                 start_wait_s=a.start_wait_s)
     Daemon(cfg).run()
 
 
@@ -144,11 +145,14 @@ def cmd_status(a) -> None:
                 print(f"note: card {c['index']} has {j['programs']} different programs of ONE job on it "
                       f"(the job: {j.get('label', '')[:70]}). If that launcher is an agent program whose "
                       f"commands should queue one after another, register it: daemon --harness '<regex of its name>'")
-    waiting = [j for j in st["jobs"] if j["waiting_for"]]
-    if waiting:
+    waiting, starting = [j for j in st["jobs"] if j["waiting_for"]], st.get("starting", [])
+    if waiting or starting:
         print("waiting:")
         for j in waiting:
             print(f"   card {','.join(map(str, j['waiting_for']))}  {_age(j['waiting_s']):>7}  "
+                  f"[{j.get('container', '')}] {j.get('label', '')[:90]}")
+        for j in starting:                               # not shown any card yet: it takes whichever are free first
+            print(f"   {j['needs']} free card{'s' if j['needs'] != 1 else ''}  {_age(j['waiting_s']):>7}  "
                   f"[{j.get('container', '')}] {j.get('label', '')[:90]}")
 
 
@@ -202,6 +206,10 @@ def main() -> None:
     d.add_argument("--promise-s", type=float, default=60.0,
                    help="a job that started its GPU runtime keeps its first cards marked 'about to be taken' this long; "
                         "raise it when jobs prepare for minutes before they first use a card")
+    d.add_argument("--start-wait-s", type=float, default=60.0,
+                   help="a job is not shown the cards while fewer are free than it needs: a program known to use cards "
+                        "waits at its runtime start until there are enough, a program not seen before for this many "
+                        "seconds at most, one known to only ask about the cards never (0: nobody waits at the start)")
     d.set_defaults(fn=cmd_daemon)
     p = sub.add_parser("profile", help="print the seccomp profile for `docker run --security-opt seccomp=`")
     p.add_argument("--socket", default=DEFAULT_SOCKET)

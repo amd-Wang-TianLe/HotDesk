@@ -97,12 +97,14 @@ def summarize(events, status: dict | None, now: float, window_s: float) -> dict:
             lent.setdefault((job, card), []).append(clip(lent_since.pop((job, card)), t))
         if ev == "card_free":
             held.setdefault(job, {}).setdefault(card, []).append(clip(t - float(e.get("held_s") or 0.0), t))
-        elif ev == "pass":
+        elif ev in ("pass", "start_go", "start_left"):   # (start_*: it waited at its runtime start for enough free cards)
             w = float(e.get("waited") or 0.0)
-            if t0 < t <= now:
+            if t0 < t <= now and ev != "start_left":
                 came.add(job)
             if w > 0:
                 parked.setdefault(job, []).append(clip(t - w, t))
+        elif ev == "start_wait" and e.get("agent"):
+            whose[job] = e["agent"]
     for k, t in lent_since.items():
         lent.setdefault(k, []).append(clip(t, now))          # still lent
     waiting_now = 0
@@ -119,6 +121,12 @@ def summarize(events, status: dict | None, now: float, window_s: float) -> dict:
             waiting_now += 1
             came.add(j.get("job"))
             parked.setdefault(j.get("job"), []).append(clip(now - float(j.get("waiting_s") or 0.0), now))
+    for j in (status or {}).get("starting", []):     # not shown any card yet
+        if j.get("agent"):
+            whose[j.get("job")] = j["agent"]
+        waiting_now += 1
+        came.add(j.get("job"))
+        parked.setdefault(j.get("job"), []).append(clip(now - float(j.get("waiting_s") or 0.0), now))
     for job, per in held.items():                    # a lent card is free for others: not "held" meanwhile
         for card in per:
             per[card] = _minus(_norm(per[card]), _norm(lent.get((job, card), [])))

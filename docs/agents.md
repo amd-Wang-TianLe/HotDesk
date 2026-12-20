@@ -29,9 +29,11 @@ The GPUs of this machine are shared with other agents. Nothing is installed for 
 not coordinate with anybody:
 - Do not pick cards. Use card 0 (or cards 0..k-1 when a command needs k cards). You are given
   free cards when there are any; your "card 0" is not somebody else's "card 0".
-- When the cards are taken, a command simply waits at its first real GPU use and continues by
-  itself. The same command therefore sometimes takes longer. That is normal: do not kill it, do
-  not retry it, do not try another card number. Give timeouts room for waiting.
+- When the cards are taken, a command simply waits and continues by itself - where it first
+  touches the GPU, which may be the import of a GPU library or a harmless-looking question such
+  as "how many cards are there". The same command therefore sometimes takes longer. That is
+  normal: do not kill it, do not retry it, do not try another card number. Give timeouts room
+  for waiting.
 - A card is yours from the first thing you put on it until the process exits, and nobody else
   can use it meanwhile. So: do everything that needs no card first (compile, read files, build
   inputs), start one GPU command at a time, and never leave a process sitting on a card (a
@@ -78,15 +80,17 @@ Reordered, the same tests keep their cards for a fraction of the time (numbers i
    in waiting.
 3. **Read files into memory** (weights, inputs, references) before the first tensor goes to the
    card.
-4. **Start the GPU runtime late.** HotDesk fixes the order in which a job sees the cards when
-   the job's process first initialises the GPU runtime (free cards first at that moment), not
-   when it first uses a card. A process that initialises the runtime while it imports its
-   libraries and then prepares for two minutes arrives at a card that somebody else has taken
-   since, and waits behind it while other cards are free. Libraries do this without being asked
-   (one asks "which GPU model is this?" when it is imported). Keep the runtime from starting
-   until the first tensor goes to the card: answer such questions from the task's
-   configuration during the preparation, and check with `hotdesk status` or the event log that
-   the job's `order` event comes right before its first `card_taken`.
+4. **Start the GPU runtime late.** HotDesk gives a job its cards when the job's process first
+   initialises the GPU runtime, not when it first uses a card: it lets the job start there once
+   enough cards are free, and from that moment those cards are kept for it. A process that
+   initialises the runtime while it imports its libraries and then prepares for two minutes
+   has its cards standing idle for those two minutes while other jobs wait - and if it takes
+   much longer than it did last time, the cards go to somebody else and it queues behind them.
+   Libraries do this without being asked (one asks "which GPU model is this?" when it is
+   imported). Keep the runtime from starting until the first tensor goes to the card: answer
+   such questions from the task's configuration during the preparation, and check with
+   `hotdesk status` or the event log that the job's `order` event comes right before its first
+   `card_taken`.
 5. **Then go to the card**, run, and exit. Results that need long post-processing on the CPU
    are better written out and processed by a process that never touched the card.
 6. **Let the test say what happened**: count the cache files that appeared and the kernels that

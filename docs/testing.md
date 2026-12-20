@@ -52,18 +52,25 @@ leave nothing behind.
 | s06 long holders (threshold 20 s); s06_long (the real 10 minutes) | 32 + 9 | pass | pass |
 | s07 faults (killed, crashed while the system writes a crash dump, container removed, daemon restarted, outside processes, `docker exec --privileged`) | 34 | pass | pass |
 | s08 results and timing (alone three times / with HotDesk / without; torch.profiler, rocprofv3) | 68 | pass | pass |
-| s09 long mixed run, 10-minute version (about 700 commands; the daemon restarted, the keeper killed, the viewer killed or ended normally meanwhile) | 10 | pass | pass |
+| s09 long mixed run, 10-minute version (about 700 commands; the daemon restarted, the keeper killed, the viewer killed or ended normally meanwhile) | 10 ³ | pass | pass |
 | s10 zero intrusion, item by item | 46 | pass | pass ¹ |
 | s11 deployed as the README says: as one container, on the host (`bin/hotdesk up`), with the systemd example; each of the three processes killed; the upgrade steps; stopped and started with containers running | 48 | pass | pass |
+| s12 not enough free cards: a job waits at its runtime start without a card and takes the cards that become free first; who waits and who does not; timers, signals and a daemon restart while waiting; borrowing an idle card | 64 | ⁴ | ⁴ |
 
 The last check of every scenario is "the three HotDesk processes reported no ignored exception
 and no stall of their own" (see `hotdesk/selfcheck.py`).
 
 ¹ 45 checks on the MI300X machine: it has no `strace` on the host, so that one check is skipped.
 
-² 88 checks since the change of 2026-12-19 (a new part: a job that arrives when every card is busy), see below.
+² 88 checks since the change of 2026-12-19 (a new part: a job that arrives when every card is busy), 90 since
+2026-12-20 (the part about an 8-card job rewritten: it waits without a card), see below.
 
-Totals of the current version: 526 checks on MI308X, 525 on MI300X, nothing failed. The two
+³ 11 since 2026-12-20: jobs that need four cards must not be kept behind the one-card jobs that keep arriving.
+
+⁴ New on 2026-12-20; that version ran on two further MI300X machines, see below.
+
+Totals on these two machines (the version of 2026-12-18): 526 checks on MI308X, 525 on MI300X,
+nothing failed; the version of 2026-12-20: 604 checks on a further MI300X machine, see below. The two
 machines differ in more than the cards, which is the point of testing on both:
 
 | | MI308X machine | MI300X machine |
@@ -87,7 +94,55 @@ of the two runs and passed in three more runs of that scenario: when the second 
 starts its runtime in the instant in which the card shown to the first is still free, both are
 shown that card. The rule before the change makes the same choice in that instant.
 
-The current version also passed the whole suite (526 checks) on a third MI300X machine (Linux
+Since 2026-12-20 a job is not shown the cards while fewer are free than it needs
+([rules](rules.md), "Not enough free cards"). Before it met real cards the rule was replayed on
+20 hours of real use - 1,289 jobs of four agents' sessions and 1,734 runtime starts that never
+came for a card, on 8 cards - with `tools/replay_log.py`: the event log of the machine in
+service is fed through the daemon's own functions on a simulated clock. Which card a job gets
+depends on who came a second earlier, so each rule was replayed twelve times, once as it was
+and eleven times with every pause between two commands changed by up to 20 %:
+
+| | minutes waited: least - median - most | of that behind a busy card (median) | longest wait (median) | jobs that waited over 5 min (median) |
+|---|---|---|---|---|
+| cards fixed at the runtime start (the version before) | 286 - 406 - 764 | 406 | 36 min | 22 |
+| not shown the cards until enough are free | 211 - 267 - 349 | 23 | 12 min | 13 |
+
+In reality these jobs waited 255 minutes under the version before; its replay "as it was" says
+286. What is left is mostly real queueing: jobs waiting, without a card, for as many cards as
+they need on a machine where more was asked for than there are cards. A replay is not a
+measurement: it cannot know which programs the 1,734 mere questions were (assumed above: one
+program per container that never uses a card; if every one of them were a program never seen
+before, the questions would have been kept waiting 146 minutes in all - 5 seconds each on
+average - and the jobs 228 minutes), and it lets a job that gave up in reality wait and run.
+Without the rule that a later job must not delay an older one, the worst of the twelve replays
+shows 545 minutes and a wait of 68 minutes instead of 349 and 33.
+
+On real cards that version ran as a gap filler on two MI300X machines, the bench inside one
+container (`tests/gpu/in_container.sh`): the second MI300X machine above, and one more (Linux
+5.15, Docker 27.5, apport). Two bugs came out before it passed, neither of them in the replay:
+
+- A waiting program with a timer of its own (20 ms) has its parked call interrupted and makes
+  it again all the time. When a card became free in the instant in which the call HotDesk held
+  had just gone, letting the job go did nothing, and the card went to the job behind it (s12,
+  part C: 63 of 64 checks in the first run). Since then the cards are fixed for the job when it
+  is let go, whatever became of that call.
+- The next run passed 13 of the 14 scenarios (594 checks; the machine had to be given back
+  before s06_long), but in its ten-minute mixed run the jobs that needed four cards had waited
+  four to five minutes for free cards (7 of 9 over 200 s) while one-card jobs waited seconds.
+  "A later job goes first only if that does not delay an older one" counted cards that would be
+  free up to five seconds later as free by then; with short jobs arriving all the time each of
+  them slipped through, pushing the moment back a little. Without that allowance a 4-card job
+  among an endless stream of 3-second jobs has its cards after 3 seconds instead of never
+  (`tests/unit/test_churn.py`), and s09 now checks it.
+
+The final version then passed the whole suite on the other machine: 14 scenarios, 604 checks.
+In its ten-minute mixed run (559 commands, up to 22 at a time on 8 cards, the daemon restarted
+once, viewer and keeper killed or ended three times) 387 jobs waited at their runtime start
+for free cards and were let go, 25 more were killed while they waited: one-card jobs waited
+22 s (half of them; the longest 61 s), two-card jobs 25 s (65 s), four-card jobs 41 s (77 s).
+No job waited for ever, no two jobs computed on one card, no deadlock had to be broken.
+
+The version before also passed the whole suite (526 checks) on a third MI300X machine (Linux
 6.9 without `CONFIG_PROC_CHILDREN`, Docker 29.1, systemd-coredump) before it was put into
 service there, as a container with `--promise-s 600`. A check of the deployed instance with
 jobs that need 4 cards each: the first two got the two halves of the machine, the third waited

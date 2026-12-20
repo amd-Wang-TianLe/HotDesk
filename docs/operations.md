@@ -65,6 +65,7 @@ card  state         for  job
    3  free
 waiting:
    card 0       3s  [5d0c7a9e1b22] python3 tune.py
+   4 free cards   1m10s  [9b1e0c44a2f7] python3 -m serve --tp 4
 ```
 
 | state | meaning |
@@ -75,7 +76,7 @@ waiting:
 | `lent` | this job holds the card but has done nothing for long; the card is lent to another job |
 | `held` | after its card was lent it wants to use it again while the borrower is still there: it is held and continues by itself when the borrower leaves |
 | `shared` | two jobs really share the card (let through by HotDesk when multi-card jobs waited for each other) |
-| `waiting:` | jobs at the gate, the card each waits for, and for how long |
+| `waiting:` | jobs that wait, and for how long. `card N`: the job has its cards fixed and waits at the gate for that one. `N free cards`: fewer cards are free than the job needs, so it has not been shown any yet (it waits at its runtime start, holding nothing) and takes whichever become free first |
 
 The brackets hold the first 12 characters of the container id, followed by the command.
 `--json` prints everything.
@@ -164,6 +165,9 @@ Restart one process at a time, never all of it. The `daemon` may be restarted at
 daemon first; the daemon takes the views out of each container when no program there is
 reading the card list, then the viewer exits. Programs starting meanwhile only wait a little
 longer at the gate (measured: 300 jobs started in bursts all ran, the longest wait 1.1 s).
+Jobs that wait for free cards while the daemon is replaced go on waiting under the new one; what
+it knows about programs (which use cards, how many, how long they load) is in
+`/run/hotdesk/kinds.json` and survives the restart - delete that file to make it forget.
 After the `keeper` is ended, `docker exec` into a managed container is refused for the
 fraction of a second until the new keeper is up: do it when nobody issues commands. After
 changing the code, end the three

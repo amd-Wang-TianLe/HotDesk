@@ -37,20 +37,35 @@ processes in the container, changed files and program output are identical. The 
   data exceeds 64 MB). A kernel test written that way held its card for 74 to 147 s per run and
   needed it for about 10 s. How to write tests the other way round:
   [Putting a task under HotDesk](agents.md).
-- Cards are chosen when a job starts its GPU runtime, not when it first uses a card. If all cards
-  are taken at that moment, the job queues behind one of them even if another one becomes free
-  first. It is put behind the card HotDesk expects to be free first: an occupant
-  seen before is expected to keep its card as long as last time, one not seen before as long
-  again as it has had it so far - so a long job that has only just started for the first time
-  can still be guessed wrong. Measured with real agents' rhythm: with 10-12 agents on 8 cards they wait about twice
-  as long as they would if a job could take whichever card frees first (12 agents: 14 % of their
-  time instead of 7 %; see [operations](operations.md), "How many agents fit on one machine").
-  The longer a program waits between starting the runtime and using a card, the staler its
-  choice: a job that started the runtime while importing its libraries and then prepared for two
-  minutes often found "its" card taken and waited behind it (up to 3.5 minutes) with other cards
-  free. Start the runtime late ([Putting a task under HotDesk](agents.md)); for programs that
-  cannot, such as servers that load for minutes, `--promise-s` keeps their first cards out of
-  other jobs' way for longer.
+- Cards are chosen when a job starts its GPU runtime, and a job cannot change cards after that.
+  So a job is not shown the cards while fewer are free than it needs: it waits at its runtime
+  start, holding nothing, and takes the cards that become free first. What is left of the old
+  problem ("put behind a busy card that then stays busy while others become free"):
+  - A program HotDesk has not seen before - or one that sometimes uses cards and sometimes only
+    asks about them - waits like that for 60 seconds at most (`--start-wait-s`). Then its cards
+    are fixed as before: free ones first, otherwise behind the card expected to be free first -
+    an occupant seen before is expected to keep its card as long as last time, one not seen
+    before as long again as it has had it so far, so a long job that has only just started for
+    the first time can still be guessed wrong. In twelve replays of 20 hours of real use, 14 of
+    the 15 waits of more than five minutes behind a busy card that remained had this cause, the
+    longest 32 minutes. The same program started a second time does not get there.
+  - How many cards a job needs is a guess: what the same command used last time in this
+    container; otherwise the number of its processes that run the same program; for a single
+    process, what its program used last time. A job that turns out to need more takes what is
+    free and waits for the rest while holding the others, as before (in the replay 11 of
+    1,289 jobs, first runs of a program; the version before guessed too few for 283).
+  - From its runtime start until it comes for its first card a program is loading, and the
+    cards it was let go for are kept for it (twice as long as it took last time, 60 s for a
+    program not seen before, never longer than `--promise-s`). In the replay that was 6.6 % of
+    the time the cards were in use. The cure is in the program: start the runtime late
+    ([Putting a task under HotDesk](agents.md)).
+  - A container that was given only some of the cards is left out: its jobs queue for the cards
+    they named, as before.
+  - Measured before this rule, with real agents' rhythm: with 10-12 agents on 8 cards they
+    waited about twice as long as they would if a job could take whichever card frees first
+    (12 agents: 14 % of their time instead of 7 %; see [operations](operations.md), "How many
+    agents fit on one machine"). That experiment has not been repeated with the rule; the replay
+    of real use is in [Tests and results](testing.md).
 - A Python program that gets Ctrl-C while waiting exits when its turn comes (Python handles
   Ctrl-C only when the library call it is in returns). `kill` and `timeout` act at once.
 - A command that puts its work in the background and exits, where the work touches a card only

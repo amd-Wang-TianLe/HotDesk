@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""Scenario "not enough free cards": a job is not shown the cards while fewer are free than it
+needs. It waits at the start of its GPU runtime, holding nothing, and takes the cards that
+become free first. (Once a runtime has read the card list its job cannot change cards.)
+
+  W  a few short jobs first, so that HotDesk knows what these programs do
+  A  every card busy: a job of a known program waits without a card and takes the first card
+     that becomes free; a program that only asks about the cards does not wait
+  B  a program not seen before waits for --start-wait-s at most (12 s here, 60 s by default),
+     then it is given cards as before; a 4-card job waits until four cards are free
+  C  timers and signals while waiting there: a program with a 20 ms timer keeps its place;
+     Ctrl-C / kill end a waiting program
+  D  the daemon is replaced while jobs wait: they go on waiting and run when cards are free
+  E  every card held by a job that does nothing: the waiting job is let go when a card may be
+     lent, and borrows it
+"""
+import json
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from lib import HD, N, Bench, sh  # noqa: E402
+
+CAP, IDLE = 12, 15
+GATE = ("--start-wait-s", str(CAP), "--idle-lend-s", str(IDLE))
+b = Bench("s12_start", "卡不够时：任务在起运行库那一步等着（不占卡），卡一空就上")
+b.gate_start(*GATE)
+c1, c2, c3 = b.container("w1"), b.container("w2"), b.container("w3")
+b.referee_start()
+PROBE = ["python3", "/hd/tests/probes/q_all.py", "--only", "torch,hip"]
+
+
+def launcher(label, kind, cards, seconds, container, at=0.0):
+    its = b.iters_for(kind, seconds)
+    j = b.add(label, kind, container, iters=its, at=at,
+              argv=["python3", "/hd/tests/progs/launcher.py", "--label", label, "--kind", kind, "--cards", cards,
+                    "--iters", str(its), "--new-session"])
+    j.nproc = len(cards.split(","))
+    return j
+
+
+def probe(label, container, at=0.0):
+    return b.add(label, "probe", container, at=at, argv=PROBE + ["--label", label])
+
+
+def spans(j):
+    return [(r["t_loop0"], r["t_loop0"] + r["loop_s"]) for r in j.results()]
+
+
+def end_of(j):
+    return max((s[1] for s in spans(j)), default=0.0)
+
+
+def first_start(j):
+    return min((s[0] for s in spans(j)), default=0.0)
+
+
+def first_end(j):
+    return min((s[1] for s in spans(j)), default=0.0)
+
+
+def door_wait(job_name):
+    """The longest this job waited at the door for a card, in seconds (from the passes in the event log)."""
+    return max((e.get("waited") or 0.0 for e in b.events_list() if e["ev"] == "pass" and e.get("job") == job_name), default=0.0)
+
+
+def waits_of(label):
+    se = b.start_events(label)
+    return [e for e in se if e["ev"] == "start_wait"], [e for e in se if e["ev"] == "start_go"], [e for e in se if e["ev"] == "start_left"]
+
+
+# ---- W. so that HotDesk knows these programs -----------------------------------------------------------------
+W = [b.add("Wpy", "py", c1, seconds=2.0), b.add("Whip", "hip", c2, seconds=2.0), b.add("Wbin", "bin", c3, seconds=2.0),
+     launcher("Wl", "asm", "0,1,2,3", 2.0, c1, at=0.3)]
+b.run(jobs=W)
+Q = [probe("Wq1", c3), probe("Wq2", c3)]
+for q in Q:
+    b.run(jobs=[q])
+b.check_results(W)
+b.lap()
+alone = (Q[1].result or {}).get("elapsed_s") or 0.0
+b.check("W. 先各跑一遍：4 个任务结果正确，查卡的程序跑完", all(j.rc == 0 for j in W + Q) and alone > 0, f"查卡一次 {alone:.1f} 秒")
+
+# ---- A. every card busy -----------------------------------------------------------------------------------
+LONG = launcher("LONG", "hip", "0,1,2,3", 27.0, c1)
+SHORT = launcher("SHORT", "asm", "0,1,2,3", 12.0, c2, at=0.5)
+ONE = b.add("ONE", "bin", c3, seconds=2.0, device=0, at=3.0)
+ASK = probe("ASK", c3, at=4.0)
+A = [LONG, SHORT, ONE, ASK]
+h = b.start(A)
+b.at(6.5)
+waiting, on_cards = b.starting(), sorted(x for labs in b.occupied().values() for x in labs)
+st_text = sh(["python3", "-m", "hotdesk", "status"], cwd=HD).stdout
+try:
+    load = json.loads(sh(["sudo", "-n", "python3", "-m", "hotdesk", "load", "--json", "--events", b.events], cwd=HD).stdout)
+except ValueError:
+    load = {}
+b.wait(h, 150)
+b.check_results([LONG, SHORT, ONE])
+b.lap()
+u_long, u_short, u_one = b.cards_used("LONG"), b.cards_used("SHORT"), b.cards_used("ONE")
+short_end, long_end = first_end(SHORT), end_of(LONG)        # (the moment the first of the short job's cards is free)
+one_start = ONE.result["t_loop0"] if ONE.result else 0
+b.check("A. 8 张卡全忙时来的任务（门卫见过这个程序，知道它要用卡）：先不给它定卡，它在起运行库那一步等着，一张卡也不占",
+        waiting == {"ONE": 1} and on_cards == ["LONG"] * 4 + ["SHORT"] * 4, f"它来了 3.5 秒后：在等的任务 {waiting}，卡上的任务 {on_cards}")
+b.check("A. `hotdesk status` 把它列在 waiting 里，写着它在等 1 张空卡；`hotdesk load` 把它算作在等卡",
+        "waiting:" in st_text and "1 free card" in st_text and (load.get("waiting_now") or 0) >= 1,
+        " / ".join(x.strip()[:80] for x in st_text.splitlines() if "free card" in x) + f"；load 里在等的任务 {load.get('waiting_now')} 个")
+b.check("A. 短任务一结束它就上那张刚空出来的卡，不用等占得久的长任务",
+        bool(ONE.result) and len(u_one) == 1 and set(u_one) <= set(u_short) and len(u_long) == 4 and len(u_short) == 4
+        and -0.05 <= one_start - short_end < 2.5 and one_start < long_end - 3.0,
+        (f"长任务用卡{u_long}，短任务用卡{u_short}，后来的任务用卡{u_one}：短任务结束后 {one_start - short_end:.2f} 秒开始算"
+         f"（长任务这时还要 {long_end - one_start:.1f} 秒才结束）") if ONE.result else "")
+sw, sg, _ = waits_of("ONE")
+b.check("A. 事件记录：它等的是 1 张空卡（当时一张都没有），卡空了才被放行，上卡时没有再在门口排队",
+        len(sw) == 1 and sw[0]["needs"] == 1 and sw[0]["free"] == 0 and sw[0]["seen"] == "real" and len(sg) == 1 and sg[0]["why"] == "cards free"
+        and 3.0 < sg[0]["waited"] < 13.0 and door_wait(sw[0]["job"]) < 1.0,
+        f"在起运行库那一步等了 {sg[0]['waited']:.1f} 秒，到门口又等了 {door_wait(sw[0]['job']):.2f} 秒" if sg else str(sw[:1]))
+ra = ASK.result or {}
+b.check("A. 只查卡不用卡的程序（门卫见过它，知道它不用卡）这时来查：不等，照常答完",
+        ASK.rc == 0 and bool(ra) and ra.get("t_end", 1e18) < short_end and ra["elapsed_s"] < alone * 1.5 + 2 and not waits_of("ASK")[0],
+        f"用时 {ra.get('elapsed_s')} 秒（没人占卡时 {alone:.1f} 秒），答完时 8 张卡还都被占着")
+
+# ---- B. a program not seen before; a job of four cards ---------------------------------------------------------
+sh(["docker", "exec", c3, "sh", "-c", "mkdir -p /tmp/fresh && cp /hd/tests/progs/py_torch.py /tmp/fresh/fresh_prog.py && cp /hd/tests/progs/common.py /tmp/fresh/"])
+LONG2 = launcher("LONG2", "hip", "0,1,2,3", 27.0, c1)
+MID = launcher("MID", "asm", "0,1,2,3", 21.0, c2, at=0.5)
+its = b.iters_for("py", 2.0)
+NEWP = b.add("NEWP", "py", c3, iters=its, at=1.5,
+             argv=["python3", "/tmp/fresh/fresh_prog.py", "--label", "NEWP", "--device", "0", "--n", str(N), "--iters", str(its)])
+FOUR = launcher("FOUR", "bin", "0,1,2,3", 2.0, c3, at=4.0)
+B = [LONG2, MID, NEWP, FOUR]
+h = b.start(B)
+b.at(9.0)
+waiting = b.starting()
+b.wait(h, 150)
+b.check_results(B)
+b.lap()
+mid_end = first_end(MID)
+sw, sg, _ = waits_of("NEWP")
+b.check("B. 8 张卡全忙时：没见过的程序和一个 4 卡任务都在起运行库那一步等着", waiting == {"NEWP": 1, "FOUR": 4}, f"在等的任务 {waiting}")
+b.check(f"B. 没见过的程序（门卫不知道它用不用卡）最多等 {CAP} 秒，之后和以前一样：给它定卡，它到门口排在一张忙卡后面",
+        len(sw) == 1 and sw[0]["seen"] == "unknown" and len(sg) == 1 and sg[0]["why"] == "waited long enough"
+        and CAP - 1.0 < sg[0]["waited"] < CAP + 2.0 and door_wait(sw[0]["job"]) > 1.0 and NEWP.rc == 0,
+        f"等了 {sg[0]['waited']:.1f} 秒后被放行；随后在门口等了 {door_wait(sw[0]['job']):.1f} 秒" if sg else str(sw[:1]))
+sw, sg, _ = waits_of("FOUR")
+t4 = sorted(s[0] for s in spans(FOUR))
+took = [e["t"] for e in b.events_list() if e["ev"] == "card_taken" and sw and e.get("job") == sw[0]["job"]]
+b.check("B. 4 卡任务等到有 4 张空卡才被放行，4 个进程一起上卡；等的时候一张卡也没占",
+        len(sw) == 1 and sw[0]["needs"] == 4 and len(sg) == 1 and sg[0]["why"] == "cards free" and len(t4) == 4 and t4[0] > mid_end - 0.05
+        and t4[-1] - t4[0] < 1.5 and bool(took) and min(took) > sg[0]["t"],
+        f"等了 {sg[0]['waited']:.1f} 秒；占着 4 张卡的任务结束后 {t4[0] - mid_end:.2f} 到 {t4[-1] - mid_end:.2f} 秒，4 个进程开始算" if sg and t4 else str(sw[:1]))
+
+# ---- C. timers and signals while waiting at the runtime start ---------------------------------------------------
+O1 = launcher("O1", "hip", "0,1,2,3", 17.0, c1)
+O2 = [b.add(f"O2{i}", "asm", c2, seconds=17.0, device=0, at=0.3) for i in range(3)]
+O3 = b.add("O3", "bin", c1, seconds=10.0, device=0, at=0.3)
+T1 = b.add("T1", "py", c3, seconds=2.0, device=0, at=1.2, extra=["--alarm-ms", "20"])
+K2 = b.add("K2", "py", c3, seconds=2.0, device=0, at=3.0)
+K3 = b.add("K3", "py", c3, seconds=2.0, device=0, at=3.2)
+K1 = b.add("K1", "hip", c3, seconds=2.0, device=0, at=5.5)
+T2 = b.add("T2", "hip", c3, seconds=2.0, device=0, at=6.5)
+C = [O1, *O2, O3, T1, K2, K3, K1, T2]
+h = b.start(C)
+b.at(9.3)
+waiting = b.starting()
+t_sig = time.time()
+b.kill_in(c3, "K1", "INT")
+b.kill_in(c3, "K2", "TERM")
+b.kill_in(c3, "K3", "INT")
+b.wait(h, 150)
+b.check_results([O1, *O2, O3, T1, T2])
+b.lap()
+o3_end = first_end(O3)
+fu = (T1.result or {}).get("first_use_s", 0)
+b.check("C. 5 个任务都在起运行库那一步等着", sorted(waiting) == ["K1", "K2", "K3", "T1", "T2"], f"在等的任务 {waiting}")
+b.check("C. 等的时候程序自己的定时器照常响（每 20 毫秒打断一次那次调用）：它没有出错，也没有丢掉排队的位置——第一张空出来的卡给了最先来的它",
+        T1.rc == 0 and fu > 3 and (T1.result or {}).get("ticks", 0) > 50 and bool(T2.result) and b.cards_used("T1") == b.cards_used("O3")
+        and -0.05 <= T1.result["t_loop0"] - o3_end < 3.0 and T1.result["t_loop0"] < T2.result["t_loop0"] - 1.0,
+        f"它等了 {fu:.1f} 秒，定时器一共响了 {(T1.result or {}).get('ticks')} 次；占 1 张卡的任务结束后 {T1.result['t_loop0'] - o3_end:.2f} 秒它开始算，"
+        f"比晚来的任务早 {T2.result['t_loop0'] - T1.result['t_loop0']:.1f} 秒" if T1.result and T2.result else "")
+d1, d2, d3 = (j.t_exit - t_sig if j.t_exit else -1 for j in (K1, K2, K3))
+b.check("C. 等的时候收到 Ctrl-C（SIGINT）的 C++ 程序、收到终止信号（SIGTERM）的 Python 程序：马上退出",
+        K1.rc != 0 and K2.rc != 0 and 0 <= d1 < 1.5 and 0 <= d2 < 1.5, f"发信号后 {d1:.2f} 秒和 {d2:.2f} 秒退出")
+b.check("C. 等的时候收到 Ctrl-C 的 Python 程序：不会卡死，最晚在轮到它的那一刻退出", K3.rc != 0 and d3 >= 0 and bool(T2.result)
+        and K3.t_exit < T2.result["t_loop0"] + 1.0, f"发信号后 {d3:.2f} 秒退出")
+left = [x for lab in ("K1", "K2") for x in waits_of(lab)[2]]
+b.check("C. 事件记录：被结束的两个任务从等待的队伍里去掉了", len(left) == 2, str([round(e.get("waited", 0), 1) for e in left]))
+
+# ---- D. the daemon is replaced while jobs wait at their start --------------------------------------------------
+P1 = launcher("P1", "hip", "0,1,2,3", 15.0, c1)
+P2 = launcher("P2", "asm", "0,1,2,3", 15.0, c2, at=0.3)
+V1 = b.add("V1", "hip", c3, seconds=2.0, device=0, at=2.0)
+V2 = b.add("V2", "py", c3, seconds=2.0, device=0, at=2.0)
+D = [P1, P2, V1, V2]
+h = b.start(D)
+b.at(6.5)
+before = b.starting()
+b.gate_start(*GATE, keep_events=True)
+time.sleep(2.0)
+after = b.starting()
+b.wait(h, 150)
+b.check_results(D)
+b.lap()
+p_end = min(first_end(P1), first_end(P2))
+starts = [e for e in b.events_list() if e["ev"] == "start"]
+v_start = [first_start(V1), first_start(V2)]
+b.check("D. 两个任务在等的时候把 daemon 换成新的：新 daemon 接着让它们等（它从 keeper 那里拿回了这两次调用，也记得这两个程序要用卡）",
+        before == {"V1": 1, "V2": 1} and after == {"V1": 1, "V2": 1} and len(starts) >= 2, f"换之前在等 {before}，换之后在等 {after}")
+b.check("D. 卡空出来后两个任务各上一张卡，结果正确", all(v > p_end - 0.05 for v in v_start) and max(v_start) - p_end < 4.0
+        and b.cards_used("V1") != b.cards_used("V2"),
+        f"占卡的任务结束后 {v_start[0] - p_end:.2f} 和 {v_start[1] - p_end:.2f} 秒开始算，用卡 {b.cards_used('V1')} 和 {b.cards_used('V2')}")
+
+# ---- E. every card held by a job that does nothing: the waiting job borrows one ----------------------------------
+its2 = b.iters_for("hip", 2.0)
+H = [b.add(f"H{i}", "hip", (c1, c2)[i % 2], iters=its2, device=0, extra=["--hold", "40"]) for i in range(8)]
+R = b.add("R", "py", c3, seconds=2.0, device=0, at=5.0)
+h = b.start(H + [R])
+b.at(10.0)
+waiting = b.starting()
+b.wait(h, 150)
+b.check_results(H + [R])
+b.referee_stop()
+ev = b.events_list()
+name = {e["job"]: e["label"].split("--label ")[1].split()[0] for e in ev if e["ev"] == "job_new" and "--label " in e.get("label", "")}
+lends = [e for e in ev if e["ev"] == "lend" and name.get(e["job"], "").startswith("H")]
+pairs = tuple(tuple(sorted((name[e["job"]], "R"))) for e in lends)
+b.check_exclusive(expect_overlap=pairs)
+h_end = min((j.t_exit or 0) for j in H)                  # when the first of the idle holders exited
+sw, sg, _ = waits_of("R")
+r_start = R.result["t_loop0"] if R.result else 0
+b.check("E. 8 张卡都被“占着不动”的任务占着：后来的任务先在起运行库那一步等着", waiting == {"R": 1}, f"在等的任务 {waiting}")
+b.check(f"E. 占卡的任务没动静满 {IDLE} 秒（卡可以借了）它就被放行，借到一张卡算完，不用等占卡的任务退出",
+        len(sg) == 1 and sg[0]["why"] == "cards free" and len(lends) == 1 and R.rc == 0 and 0 < r_start < h_end - 10.0,
+        f"在起运行库那一步等了 {sg[0]['waited']:.1f} 秒；借的是 {name.get(lends[0]['job'])} 的卡（它没动静 {lends[0]['idle_s']} 秒）；"
+        f"算完时占卡的任务还要 {h_end - (r_start + R.result['loop_s']):.0f} 秒才退出" if sg and lends and R.result else f"{sw[:1]} {sg[:1]} 借卡 {len(lends)} 次")
+
+# ---- what HotDesk remembers about the programs -----------------------------------------------------------------
+try:
+    mem = json.loads(sh(["sudo", "-n", "cat", "/run/hotdesk/kinds.json"]).stdout)
+except ValueError:
+    mem = {}
+cards_of = {k.split("/")[-1]: v for k, v in (mem.get("cards") or {}).items()}
+b.check("门卫记下了各个程序的习惯（下次起来就知道）：哪些要用卡、用几张，哪个只查卡",
+        all(cards_of.get("py_torch.py") or [0]) and all(cards_of.get("launcher.py") or [0]) and cards_of.get("q_all.py") and not any(cards_of["q_all.py"])
+        and bool((mem.get("lead") or {})), "；".join(f"{k} {v}" for k, v in sorted(cards_of.items())))
+errs = [e for e in ev if e["ev"] in ("error", "view_failed", "pause_failed")]
+b.check("整个过程门卫没有报过内部错误", not errs, str(errs[:2]) if errs else "")
+b.notes["start"] = {"cap_s": CAP, "idle_lend_s": IDLE,
+                    "waits": [{"job": name.get(e["job"], e.get("label", "")[:40]), "needs": e["needs"], "waited": e["waited"], "why": e["why"]}
+                              for e in ev if e["ev"] == "start_go"]}
+b.cleanup()
+b.gate_stop()
+sys.exit(b.finish())

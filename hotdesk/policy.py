@@ -17,6 +17,11 @@ Rules
   * Cards in use by processes HotDesk does not manage ("external") are not handed out.
   * A card can be on "hold" for a moment: its last job has gone but the driver has not yet
     given all of that job's memory back. It is handed out when the daemon lifts the hold.
+  * A free card can be "kept" for a job that is on its way to it (the daemon let it start
+    because this card was free, and its program is still loading): another job that holds
+    nothing is not let onto it meanwhile, and the job it is kept for takes it even while
+    somebody else is collecting cards. A job that already holds cards may take it, as it may
+    any free card.
 """
 from __future__ import annotations
 
@@ -62,6 +67,7 @@ class Policy:
         self.present: dict[int, dict[tuple, Presence]] = {c: {} for c in self.cards}
         self.external: set = set()
         self.hold: set = set()                           # cards not to hand out right now (see above)
+        self.kept: dict = {}                             # card -> the job it is on its way to (set by the daemon)
         self.jobs: dict[tuple, PJob] = {}
         self.settle_s, self.deadlock_s = settle_s, deadlock_s
         self._order = self._seq = 0
@@ -109,11 +115,15 @@ class Policy:
             return False
         ahead = [k for k in self.jobs.values() if k is not j and k.order < j.order
                  and any(r.card == card for r in k.parked.values())]
-        if j.cards:                                      # already holds something: grows first
-            return not any(k.cards for k in ahead)
+        if any(k.cards for k in ahead):
+            return False                                 # a job that holds cards and came for this one earlier grows first
+        if j.cards:                                      # already holds something: goes before newcomers
+            return True
+        if card in self.kept:                            # on its way to a job: that job only. Its cards were free
+            return self.kept[card] == j.key              # when it was let start, so it need not wait for others' collecting
         if any(self.assembling(k, now) for k in self.jobs.values() if k is not j):
             return False
-        return not any(not k.cards for k in ahead)
+        return not ahead
 
     def _grant(self, j: PJob, pid: int, card: int, now: float, shared: bool = False) -> None:
         p = self.present[card].get(j.key)
@@ -140,7 +150,7 @@ class Policy:
             self._seq += 1
             j.parked[(pid, card)] = Req(key, pid, card, now, self._seq)
             self.log("wait", job=key, pid=pid, card=card, behind=self.blockers(key, card) or
-                     ("external" if card in self.external else "queue"))
+                     ("external" if card in self.external else [self.kept[card]] if self.kept.get(card, key) != key else "queue"))
         return False
 
     def adopt(self, key, pid: int, card: int, now: float, label: str = "") -> None:

@@ -156,6 +156,9 @@ class Bench:
             return {"error": (r.stdout + r.stderr)[-200:]}
 
     def gate_start(self, *args: str, keep_events: bool = False, viewer: bool = True) -> None:
+        """Start the deciding half. A scenario starts without HotDesk's memory of what programs do (which ones
+        use cards, how many, how long they load), so that it does not depend on what ran before; a restart in
+        the middle of a scenario (keep_events) keeps it, as a restart in real use does."""
         self.gate_stop()
         self.keeper_start()
         if viewer:
@@ -163,6 +166,7 @@ class Bench:
         self.events = os.path.join(self.dir, "events.jsonl")
         if not keep_events:
             open(self.events, "w").close()
+            sh(["sudo", "-n", "rm", "-f", "/run/hotdesk/kinds.json"])
         log = open(os.path.join(self.dir, "daemon.out"), "a")
         self.daemon = subprocess.Popen(["sudo", "-n", "python3", "-m", "hotdesk", "daemon", "--events", self.events, *args],
                                        cwd=HD, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
@@ -200,6 +204,22 @@ class Bench:
             return json.loads(r.stdout)
         except ValueError:
             return {}
+
+    def starting(self) -> dict:
+        """label -> number of cards it waits for: the jobs HotDesk keeps at their runtime start right now."""
+        import re
+        out = {}
+        for s in self.status().get("starting", []):
+            m = re.search(r"--label (\S+)", s.get("label", ""))
+            out[m.group(1).split(".")[0] if m else s.get("job", "?")] = s.get("needs")
+        return out
+
+    def start_events(self, label: str) -> list:
+        """What the event log says about a job's wait at its runtime start: its start_wait / start_go / start_left events."""
+        evs = self.events_list()
+        jobs = {e["job"] for e in evs if e["ev"] == "start_wait" and f"--label {label}" in (e.get("label") or "") + " "
+                and (e.get("label") or "").split("--label ")[1].split()[0].split(".")[0] == label}
+        return [e for e in evs if e["ev"] in ("start_wait", "start_go", "start_left") and e.get("job") in jobs]
 
     # ---- containers ------------------------------------------------------------------------
     def container(self, short: str, gated: bool = True, extra: tuple = (), devices: tuple = ("/dev/kfd", "/dev/dri"),

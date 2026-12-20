@@ -220,6 +220,35 @@ def container_of(cgroup_text: str) -> str:
     return m.group(1) if m else ""
 
 
+_RUNS_A_SCRIPT = re.compile(r"python[0-9.]*|pypy[0-9.]*|bash|sh|zsh|dash|perl|ruby|node|julia|Rscript")
+_OPT_WITH_VALUE = ("-X", "-W", "-Q")                 # interpreter options that take the next word
+
+
+def kind_of(argv: list) -> str:
+    """Which program a command line runs, without the arguments that change from run to run: the
+    interpreter with its script (``python3 /x/y.py``), module (``python3 -m mod``) or "-c"; for a
+    binary, its name. Two commands of the same kind are expected to behave alike - use cards or
+    only ask about them - which is all this is used for."""
+    if not argv:
+        return "?"
+    exe = os.path.basename(argv[0]).lstrip("-") or "?"
+    if not _RUNS_A_SCRIPT.fullmatch(exe):
+        return exe
+    skip = False
+    for i, a in enumerate(argv[1:], 1):
+        if skip:
+            skip = False
+        elif a == "-m" and i + 1 < len(argv):
+            return f"{exe} -m {argv[i + 1]}"[:160]
+        elif a in ("-c", "-s", "-"):
+            return f"{exe} {a}"                          # code on the command line or on standard input: anything
+        elif a in _OPT_WITH_VALUE:
+            skip = True
+        elif not a.startswith("-"):
+            return f"{exe} {a}"[:160]
+    return exe
+
+
 @dataclass
 class Job:
     """Result of recognising a process: which job, and what we know about it."""
@@ -232,6 +261,7 @@ class Job:
     label: str                       # the root's command line, for people
     sig: str = ""                    # what kind of job: the first real program under the root (stable across runs)
     chain: list = field(default_factory=list)   # idents from the process up to the root
+    kind: str = ""                   # which program that is, without what changes from run to run (see kind_of)
 
 
 class Recognizer:
@@ -318,10 +348,10 @@ class Recognizer:
         # the container's own process tree) - "whoever uses this container from outside".
         agent = (container, "h", spawner.pid, spawner.start) if spawner is not None and self.is_harness(spawner) \
             else (container, "c", "")
-        sig = " ".join(p.argv)[:300]
+        sig, kind = " ".join(p.argv)[:300], kind_of(p.argv or [p.comm])
         for c in reversed(chain):                       # from the root down: skip shells and other wrappers
             if os.path.basename(c.argv[0] if c.argv else c.comm).lstrip("-") not in WRAPPERS:
-                sig = " ".join(c.argv)[:300]
+                sig, kind = " ".join(c.argv)[:300], kind_of(c.argv)
                 break
         return Job(key, container, root, spawner, agent, " ".join(root.argv)[:200] or root.comm,
-                   sig, [c.ident for c in chain])
+                   sig, [c.ident for c in chain], kind)

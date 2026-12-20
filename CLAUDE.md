@@ -30,15 +30,16 @@ hotdesk/
   devices/amd_kfd.py                     the only device-specific file (ioctl numbers, sysfs paths, status files)
 bin/hotdesk       runs the command line from a checkout
 deploy/           hotdesk-container.sh (run as one container), hotdesk.service (systemd example)
-tests/unit/       no GPU needed: test_jobs, test_policy, test_looks, test_viewfs, test_selfcheck, test_load, test_order; test_pause needs
-                  root + cgroup v2; test_view_detach needs root + the AMD driver's files (a real view, a real viewer)
-tests/gpu/        scenarios on real cards (s00 ... s11), lib.py = the bench, run_all.sh, in_container.sh (no sudo)
+tests/unit/       no GPU needed: test_jobs, test_policy, test_looks, test_viewfs, test_selfcheck, test_load, test_order, test_start,
+                  test_churn (made-up jobs through the daemon's start rules on a simulated clock); test_pause needs root + cgroup v2; test_view_detach needs root + the AMD driver's files (a real view, a real viewer)
+tests/gpu/        scenarios on real cards (s00 ... s12), lib.py = the bench, run_all.sh, in_container.sh (no sudo)
 tests/progs/      five test programs doing the same work (Python, Python-then-compile, HIP, assembly, prebuilt binary);
                   build.sh and the Python one take the compile target from the machine's cards (gfx942, gfx950 ...)
 tests/probes/     q_all.py (asks about the cards in five ways), inspect_proc.py, early probes;
                   view_relay_race.py / view_kill_hang.py: bursts of jobs while the viewer is killed or ended
 tests/fake/       stand-ins that spawn commands the way Claude Code / Codex / Gemini CLI do
-tools/            referee.py (independent check from driver records), observe.py (log-only gate), make_diagram.py
+tools/            referee.py (independent check from driver records), observe.py (log-only gate), make_diagram.py,
+                  replay_log.py (a real event log through the daemon's own start rules, on a simulated clock)
 docs/             user documentation (English), docs/zh-CN/ (Chinese), docs/img/ (README picture);
                   docs/agents.md = what to tell the tasks that run under HotDesk
 ```
@@ -46,7 +47,7 @@ docs/             user documentation (English), docs/zh-CN/ (Chinese), docs/img/
 ## Running the tests
 
 ```bash
-for t in jobs policy looks viewfs selfcheck load order; do python3 tests/unit/test_$t.py | tail -1; done
+for t in jobs policy looks viewfs selfcheck load order start churn; do python3 tests/unit/test_$t.py | tail -1; done
 sudo python3 tests/unit/test_pause.py          # root + cgroup v2
 sudo python3 tests/unit/test_view_detach.py    # root + a machine with AMD GPUs
 
@@ -135,6 +136,33 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
     with a 9-minute model server on four cards and short tests on the other four, picking by
     position sent a one-card test behind the server for five minutes (`s04_cards` part G).
 
+14. **A job is not shown the cards while fewer are free than it needs** (`hold_start`, `start_poll`, `--start-wait-s`).
+    Its GET_VERSION call stays parked; it holds nothing and blocks nobody. Why: binding a job to a busy card at its
+    runtime start is a guess it cannot take back, and a job that takes half of its cards and waits for the rest keeps
+    every newcomer off the machine. What must stay true around it:
+    - Only a program known to use cards waits without a limit (`known_as`: the last four sightings of the program,
+      `kinds.json`; the exact command in its container first). A program that only asks never waits; anything else
+      waits `start_wait_s` at most and then gets its order as in 13. One early stop of a known program is not "it
+      only asks" (`aborts`).
+    - The cards a job is let go for are its cards until it has come for them (`kept`, `keep_for`): they do not count
+      as free for the next waiting job, and a job that holds nothing does not get them at the gate (`Policy.kept`,
+      `mark_kept`). A job that waited at the gate for a card before it was shown to somebody else keeps its turn.
+    - A later job may pass an older one that still lacks cards only if that does not delay the older one
+      (`start_head`, `may_pass`). Without this the worst replays of real use showed hour-long waits. "Does not
+      delay" is exact: with five seconds of grace in "enough cards for both by then", every short job in an endless
+      stream slipped through and 4-card jobs waited minutes (the mixed run on real cards; `tests/unit/test_churn.py`,
+      the last check of `s09_soak`).
+    - The cards are fixed for the JOB when it is let go (`make_order`), not for the call that waited: that call may
+      have been interrupted in that very instant (found on real cards with a 20 ms timer, `s12_start` part C).
+    - A waiting call that a signal interrupts comes again as a new call: it takes its old place and keeps its
+      deadline (`START_GONE_S`). A program with a 20 ms timer does this fifty times a second.
+    - Our own trouble lets everybody go (`start_flush`: an exception in `start_poll`, no viewer for `NO_VIEWER_S`).
+    - A job that was let go must still pass `runtime_call`: its container's view may be changing at that moment (10).
+    - Containers that were given only some of the cards (`hidden`) are left out.
+    `tools/replay_log.py` feeds a real event log through these very functions on a simulated clock: the way to
+    judge a change of the rule before it meets real cards (which card a job gets depends on who came a second
+    earlier: it replays several times with jittered pauses; give it `--groups` or it is far too pessimistic).
+
 ## Bugs the tests found (and which test now guards each)
 
 | what happened | cause | guard |
@@ -151,6 +179,8 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
 | a program that initialised its GPU runtime while the views were being laid again failed the same way | the view went in under its feet: half of the card list read before, half after | `tests/probes/view_kill_hang.py`, `view_relay_race.py` (`SIG=TERM`: no job may fail), `s09_soak` |
 | once, on the MI300X machine, the viewer answered nobody for a minute after laying the views again; the job reading the card list hung with it | not found (not reproduced in 30 more rounds). Since then: no blocking read of a view descriptor, one request cannot starve the others, all waits bounded, and the processes report themselves (11) | every scenario's "nothing reported" check |
 | on a third machine every job waited an extra second for a free card, and two 4-card jobs took overlapping cards | that kernel is built without `CONFIG_PROC_CHILDREN`: the file that lists a process's children does not exist, so "how many processes does this command have" came out as "unknown" | `tests/unit/test_jobs.py` (`descendants`: both ways must agree), `s04_cards` on such a machine |
+| a waiting program with a 20 ms timer of its own lost its turn: the card that became free went to the job behind it | letting a job go acted on the parked call, and that call had just been interrupted (it is made again at once); nothing was fixed for the job | `s12_start` part C, `tests/unit/test_start.py` |
+| in the ten-minute mixed run 4-card jobs waited four to five minutes for free cards while one-card jobs waited seconds | the test "would this later job delay the older one" allowed five seconds of grace; with short jobs arriving all the time each one slipped through | `tests/unit/test_churn.py`, the last-but-one check of `s09_soak` |
 | the viewer's memory grew by about 8 MB an hour | names from the driver's process list were never dropped: the kernel keeps them cached and does not ask us to forget them | `tests/unit/test_viewfs.py` (`purge_gone`), `s09_soak` footprint; `HOTDESK_TRACEMALLOC=1` + the viewer's `sizes` command show where memory goes |
 
 ## Pitfalls when testing
@@ -187,11 +217,17 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
   does not call the dump handler (apport, systemd-coredump) at all; with 0 it still does.
 - `pkill -f <pattern>` inside `bash -c '...'` also matches that shell, whose command line holds
   the pattern, and the rest of the script never runs. Write the pattern as `[t]ools/referee.py`.
-- `s04_cards` part B ("the two jobs too many do not queue behind the same card") fails once in a while. A card
-  that is free counts as free even when other jobs were shown it a moment ago and have not come for it yet;
-  if the second extra job starts its runtime in that instant, it is shown the same card as the first. Seen once
-  in about fifteen runs; the ordering of free cards did not change on 2026-12-19. Run the scenario again, and
-  if a real workload suffers from it, let such a card count as taken for a few seconds.
+- `s04_cards` part B ("the two jobs too many do not queue behind the same card") failed once in about fifteen
+  runs before 2026-12-20: a free card counted as free even when another job had been shown it a moment ago and
+  had not come for it yet. With `--start-wait-s` (the default) such a card is kept for that job; with
+  `--start-wait-s 0` the race is still there.
+- The bench starts every scenario without HotDesk's memory of programs (`gate_start` removes `kinds.json`), so a
+  scenario does not depend on what ran before it. Within a scenario the memory builds up: a program is "not seen
+  before" the first time, and one that sometimes uses a card and sometimes only asks stays "unknown". Scenarios
+  that need a program to be known run it once first (`s12_start` part W).
+- A job that waits at its runtime start has not reached `t_gpu0` in the C++ test programs (they ask how many
+  cards there are first), so its `first_use_s` does not include that wait; in the PyTorch one it does. Use the
+  `start_wait` / `start_go` events, or `t_loop0`, to see how long a job waited.
 - Not every Docker lets you start what HotDesk needs: one cluster's authorization plugin refused
   `--privileged` and `--pid=host`. Look at `docker info` (authorization plugins) before planning
   a run on a machine you do not administer; there is nothing to work around.

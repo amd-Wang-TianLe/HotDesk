@@ -127,5 +127,32 @@ p.hold = set()
 check("... and is, once the hold is lifted", [x[:3] for x in p.poll(901.0)] == [(A, 10, 0)])
 check("a job already on the card is not stopped by a hold", (setattr(p, "hold", {0}), p.request(A, 11, 0, 902.0))[1] is True)
 
+# a free card that is on its way to a job (kept): a job that holds nothing does not get it meanwhile
+p = Policy([0, 1, 2], settle_s=1.0, deadlock_s=3.0)
+p.kept = {0: A}
+check("a card kept for another job is not given to a newcomer", p.request(B, 20, 0, 950.0) is False and p.poll(950.5) == [])
+check("... the job it is kept for gets it", p.request(A, 10, 0, 951.0) is True)
+p.leave(A, 10, 0, 952.0)
+p.kept = {}
+check("... and when that job has left, the newcomer", [x[:3] for x in p.poll(952.5)] == [(B, 20, 0)])
+p = Policy([0, 1, 2], settle_s=1.0, deadlock_s=3.0)
+p.request(B, 20, 1, 960.0)
+p.kept = {0: A}
+check("a job that already holds a card may take a kept card, as it may any free card", p.request(B, 21, 0, 962.0) is True)
+p = Policy([0, 1, 2, 3], settle_s=1.0, deadlock_s=3.0)
+p.request(("c9", "x"), 90, 2, 960.0)
+p.request(B, 20, 1, 965.0)
+check("(a job holds card 1 and waits for card 2: it is collecting its cards)", p.request(B, 21, 2, 965.5) is False and p.assembling(p.jobs[B], 968.0))
+p.kept = {0: A}
+check("the job a card is kept for takes it although another job is collecting its cards (its card was free when it was let start)",
+      p.request(A, 10, 0, 968.0) is True)
+p.kept = {}
+check("... a newcomer that comes for a free card nobody kept for it still waits for the collecting job", p.request(("c8", "y"), 80, 3, 969.0) is False)
+p = Policy([0, 1, 2], settle_s=1.0, deadlock_s=3.0)
+p.kept = {0: A}
+p.request(B, 20, 0, 970.0)
+p.kept = {}                                              # the job it was kept for did not come in time
+check("a card that is no longer kept goes to whoever waits for it", [x[:3] for x in p.poll(971.5)] == [(B, 20, 0)])
+
 print("ALL OK" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)

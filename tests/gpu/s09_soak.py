@@ -223,9 +223,20 @@ bad, timed_out, waits, by_what, caught = [], [], [], {}, []
 v_killed = [t for t, p, g in kills if p == "viewer" and g == "KILL"]
 
 
+let_go = {}                                              # label -> when a job that waited at its runtime start was let go
+_ev = b.events_list()
+_lab = {e["job"]: (e.get("label") or "").split("--label ")[1].split()[0].split(".")[0]
+        for e in _ev if e["ev"] == "start_wait" and "--label " in (e.get("label") or "")}
+for e in _ev:
+    if e["ev"] == "start_go" and e.get("job") in _lab:
+        let_go.setdefault(_lab[e["job"]], []).append(e["t"])
+
+
 def no_gpu_at_kill(j):
-    """The job found no GPU, and it was starting up at an instant the viewer was killed."""
-    return bool(j.t_launch and any(-0.5 < t - j.t_launch < 8.0 for t in v_killed)
+    """The job found no GPU, and it was starting up at an instant the viewer was killed (it had just been
+    launched, or it had waited for free cards at its runtime start and was let go at that instant)."""
+    began = ([j.t_launch] if j.t_launch else []) + let_go.get(j.label, [])
+    return bool(any(-0.5 < t - x < 8.0 for t in v_killed for x in began)
                 and re.search(r"No HIP GPUs|hipInit|hipGetDeviceCount|NoDevice|no device", (j.err or "") + (j.out or "")[-600:], re.I))
 
 
@@ -266,6 +277,15 @@ b.check(f"{DUR / 3600:.1f} 小时里发出的 {total} 条命令：没被杀的�
         + ("；出错的：" + " | ".join(bad[:6]) if bad else ""))
 b.check("没有任务永远等：所有命令都在限时内结束", not timed_out, (f"超时的 {timed_out[:8]}" if timed_out else
         f"第一次用卡最长等了 {max(waits):.1f} 秒，中位数 {sorted(waits)[len(waits) // 2]:.2f} 秒，超过 10 秒的 {sum(w > 10 for w in waits)} 次" if waits else ""))
+# jobs that waited at their runtime start for free cards, by how many cards they needed: the ones that need several
+# must not be passed for ever by the one-card jobs that keep arriving
+start_waits = {}
+for e in _ev:
+    if e["ev"] == "start_go":
+        start_waits.setdefault(e["needs"], []).append(e["waited"])
+many = sorted(w for k, v in start_waits.items() if k >= 4 for w in v)
+b.check("要 4 张卡的任务没有被不断到来的单卡任务一直挤在后面：它们等空卡最长不超过 200 秒", not many or many[-1] < 200.0,
+        "；".join(f"要 {k} 张卡的任务等了 {len(v)} 次，中位数 {sorted(v)[len(v) // 2]:.1f} 秒，最长 {max(v):.1f} 秒" for k, v in sorted(start_waits.items())))
 
 # ---- the referee: nobody computed on a card together with another job -------------------------------------------
 ev = b.events_list()
@@ -325,6 +345,8 @@ b.notes["soak"] = {"seconds": DUR, "seed": SEED, "commands": total, "by_what": b
                    "viewer_kills": n_vk, "viewer_ended": n_vt, "keeper_kills": n_k, "caught_by_viewer_kill": caught,
                    "lend": len([e for e in ev if e["ev"] == "lend"]), "held": len([e for e in ev if e["ev"] == "paused"]),
                    "relief": len([e for e in ev if e["ev"] == "deadlock_relief"]), "parked": len([e for e in ev if e["ev"] == "park"]),
+                   "start_waits": {str(k): {"n": len(v), "p50": round(sorted(v)[len(v) // 2], 1), "max": round(max(v), 1)} for k, v in sorted(start_waits.items())},
+                   "left_while_waiting_at_start": len([e for e in ev if e["ev"] == "start_left"]),
                    "samples": b.referee.get("samples", 0), "waits": {"max": round(max(waits), 2) if waits else 0,
                    "p50": round(sorted(waits)[len(waits) // 2], 3) if waits else 0,
                    "p90": round(sorted(waits)[int(len(waits) * 0.9)], 3) if waits else 0, "over_10s": sum(w > 10 for w in waits)},

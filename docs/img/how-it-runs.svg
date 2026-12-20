@@ -74,30 +74,14 @@ text{font-family:-apple-system,"Segoe UI","Noto Sans","PingFang SC","Microsoft Y
 <line class="link" x1="972.0" y1="126" x2="972.0" y2="166"/>
 <rect class="hd" x="28" y="150" width="996" height="140" rx="10"/>
 <text class="h acc" x="42" y="184">HotDesk</text>
-<text class="s" x="42" y="203">gate + queues</text>
-<rect class="slot" x="150" y="166" width="104" height="46" rx="8"/>
-<rect class="waitc" x="170.696" y="180" width="63" height="20" rx="10"/>
-<text class="waitt" x="177.696" y="194">D waits</text>
-<rect class="slot" x="260" y="166" width="104" height="46" rx="8"/>
-<rect class="waitc" x="280.696" y="180" width="63" height="20" rx="10"/>
-<text class="waitt" x="287.696" y="194">D waits</text>
-<rect class="slot" x="370" y="166" width="104" height="46" rx="8"/>
-<rect class="waitc" x="390.696" y="180" width="63" height="20" rx="10"/>
-<text class="waitt" x="397.696" y="194">D waits</text>
-<rect class="slot" x="480" y="166" width="104" height="46" rx="8"/>
-<rect class="waitc" x="500.696" y="180" width="63" height="20" rx="10"/>
-<text class="waitt" x="507.696" y="194">D waits</text>
-<rect class="slot" x="590" y="166" width="104" height="46" rx="8"/>
-<text class="s" x="642.0" y="194" text-anchor="middle">nobody waits</text>
-<rect class="slot" x="700" y="166" width="104" height="46" rx="8"/>
-<text class="s" x="752.0" y="194" text-anchor="middle">nobody waits</text>
-<rect class="slot" x="810" y="166" width="104" height="46" rx="8"/>
-<text class="s" x="862.0" y="194" text-anchor="middle">nobody waits</text>
-<rect class="slot" x="920" y="166" width="104" height="46" rx="8"/>
-<text class="s" x="972.0" y="194" text-anchor="middle">nobody waits</text>
-<text class="t" x="42" y="236">Every command comes here when it first really uses a card: card free - go on; card in use - queue until it is its turn.</text>
+<text class="s" x="42" y="203">gate + queue</text>
+<rect class="slot" x="150" y="166" width="874" height="46" rx="8"/>
+<rect class="waitc" x="164" y="180" width="181" height="20" rx="10"/>
+<text class="waitt" x="171" y="194">D waits for 4 free cards</text>
+<text class="s" x="359" y="194">holds no card meanwhile; takes the first 4 that become free</text>
+<text class="t" x="42" y="236">Every command comes here when it starts on the GPU: enough free cards for it - go on with those; not enough - wait until there are.</text>
 <text class="t" x="42" y="254">Once let through, a job computes directly on the card, not via HotDesk; when it is done, the card goes to the next one.</text>
-<text class="t" x="42" y="272">Import, configuration and compilation never queue.</text>
+<text class="t" x="42" y="272">Import, configuration and compilation never hold a card.</text>
 <rect class="box" x="28" y="324" width="446" height="335" rx="10"/>
 <text class="h" x="42" y="349">Container 1</text>
 <text class="s" x="150" y="349">image, programs, environment: unchanged</text>
@@ -225,9 +209,9 @@ text{font-family:-apple-system,"Segoe UI","Noto Sans","PingFang SC","Microsoft Y
 <text class="sqt" x="922" y="460" text-anchor="middle">6</text>
 <rect class="sq" x="935" y="446" width="20" height="20" rx="4"/>
 <text class="sqt" x="945" y="460" text-anchor="middle">7</text>
-<text class="t" x="774" y="486">wants its 0-3: no 4 cards free now</text>
-<rect class="waitc" x="774" y="496" width="139" height="20" rx="10"/>
-<text class="waitt" x="781" y="510">queued at the gate</text>
+<text class="t" x="774" y="486">needs 4 cards: none is free now</text>
+<rect class="waitc" x="774" y="496" width="181" height="20" rx="10"/>
+<text class="waitt" x="781" y="510">waits, goes on by itself</text>
 <text class="t" x="28" y="683">Every command sees 8 idle cards numbered from 0 (its own numbering, not the real cards'); cards used by other jobs look idle to it too.</text>
 <text class="s" x="28" y="715">the one extra option when a container is started</text>
 <rect class="gate" x="28" y="725" width="996" height="36" rx="8"/>
