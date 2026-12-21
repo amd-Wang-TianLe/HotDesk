@@ -33,9 +33,9 @@ text{font-family:-apple-system,"Segoe UI","Noto Sans","PingFang SC","Microsoft Y
 <rect class="c3l" x="84.9" y="290" width="81.3" height="26" rx="4"/>
 <rect class="idle" x="168.2" y="290" width="843.8" height="26" rx="4"/>
 <rect class="c3" x="28.0" y="329" width="11" height="11" rx="2"/>
-<text x="44.0" y="339">computing  <tspan class="v">6%</tspan></text>
-<rect class="c3l" x="333.3" y="329" width="11" height="11" rx="2"/>
-<text x="349.3" y="339">in a job's hands, not computing (loading, copying)  <tspan class="v">8%</tspan></text>
+<text x="44.0" y="339">GPU utilization: the card is computing  <tspan class="v">6%</tspan></text>
+<rect class="c3l" x="424.3" y="329" width="11" height="11" rx="2"/>
+<text x="440.3" y="339">a job is on the card, not computing (loading, copying)  <tspan class="v">8%</tspan></text>
 <rect class="idle" x="937.0" y="329" width="11" height="11" rx="2"/>
 <text x="953.0" y="339">idle  <tspan class="v">86%</tspan></text>
 </svg>

@@ -17,7 +17,7 @@ the programs they run stay as they are - containers are started with one extra o
 
 **Advice: 3 to 4 agents on one 8-card server.**
 
-- 3-4 agents: the cards are in a job's hands 31-40 % of the time (alone: 14 %), and an agent loses 2-3 % of its working time waiting for a card.
+- 3-4 agents: a job is on the cards 31-40 % of the time (alone: 14 %), and an agent loses 2-3 % of its working time waiting for a card.
 - 5 is the limit (5 % lost, the busiest agent 9 %); from 6 on, add a server.
 - Mix light and heavy agents (alone, the heaviest one here keeps 24 % of a server busy); watch `hotdesk load` - under 5 % of the agents' time spent waiting there is room,
   over 10 % move one out; take numbers that must be exact on a machine that is not shared at that moment.

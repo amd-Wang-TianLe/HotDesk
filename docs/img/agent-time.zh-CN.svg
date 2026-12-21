@@ -32,9 +32,9 @@ text{font-family:-apple-system,"Segoe UI","Noto Sans","PingFang SC","Microsoft Y
 <rect class="c3l" x="84.9" y="272" width="81.3" height="26" rx="4"/>
 <rect class="idle" x="168.2" y="272" width="843.8" height="26" rx="4"/>
 <rect class="c3" x="28.0" y="311" width="11" height="11" rx="2"/>
-<text x="44.0" y="321">真正在算  <tspan class="v">6%</tspan></text>
-<rect class="c3l" x="399.6" y="311" width="11" height="11" rx="2"/>
-<text x="415.6" y="321">被任务占着但没在算（加载、拷数据）  <tspan class="v">8%</tspan></text>
+<text x="44.0" y="321">GPU 利用率：显卡在算  <tspan class="v">6%</tspan></text>
+<rect class="c3l" x="440.1" y="311" width="11" height="11" rx="2"/>
+<text x="456.1" y="321">卡上有任务但没在算（加载、拷数据）  <tspan class="v">8%</tspan></text>
 <rect class="idle" x="940.2" y="311" width="11" height="11" rx="2"/>
 <text x="956.2" y="321">空着  <tspan class="v">86%</tspan></text>
 </svg>

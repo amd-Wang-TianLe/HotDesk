@@ -9,7 +9,7 @@ from real use, see that file's "what").
 
 agent-time: one agent with a server to itself - where its working time goes (one bar) and what
 the eight cards of that server do meanwhile (one bar). sharing: four panels against the number of
-agents sharing one machine (1 = a machine each): cards in a job's hands and cards computing, the
+agents sharing one machine (1 = a machine each): cards with a job on them and GPU utilization, the
 working time an agent loses waiting for a card, how long a GPU job waits, GPU jobs done per hour.
 Points beyond the number of real agents come from records used a second time: hollow, dashed.
 Colours follow the reader's light / dark setting; every value is printed, nothing depends on colour.
@@ -38,17 +38,19 @@ T = {
         need="only this needs a card",
         bar2="What the 8 cards of its server do meanwhile",
         bar2_sub="share of the time, all 8 cards",
-        cards=("computing", "in a job's hands, not computing (loading, copying)", "idle"),
+        cards=("GPU utilization: the card is computing", "a job is on the card, not computing (loading, copying)", "idle"),
         t2="Several agents sharing one 8-card server",
         s2=f"1-{K}: the {K} real agents, every choice of that many replayed through HotDesk's rules (the line is the mean).  {K + 1}-{N} (hollow): their records used a second time",
-        p1="Cards in a job's hands, and computing", p1_sub="share of the time, all 8 cards", held="in a job's hands", comp="computing",
+        p1="Cards with a job on them, and GPU utilization", p1_sub="share of the time, all 8 cards", held="a job on the card", comp="GPU utilization",
+        note="A job is on the card: from the moment a job first puts something on the card until it exits - nobody else can use the card meanwhile. "
+             "GPU utilization: the part of that time in which the card really runs kernels (the rest is loading, copying, CPU work between kernels).",
         p2="Working time an agent loses waiting for a card", p2_sub="waiting ÷ (working + waiting)",
         advise=f"advised: {OK0}-{OK1}", full="full", crowded="too many",
         x="agents sharing the machine  (1 = a machine each)",
-        cap=f"All {K} together, measured: cards in a job's hands {A['cards_held_pct']:.0f} % of the time, the agents lost {A['time_lost_pct']:.1f} % of their working time.",
+        cap=f"All {K} together, measured: a job on the cards {A['cards_held_pct']:.0f} % of the time, the agents lost {A['time_lost_pct']:.1f} % of their working time.",
         aria1="Two bars: an agent alone spends {a:.0f} percent of its working time thinking, {b:.0f} percent in commands that need no card and {c:.0f} percent with a job on a card; "
               "the cards of its server compute {d:.0f} percent of the time and are idle {e:.0f} percent",
-        aria2="Two line charts against the number of agents sharing one machine, 1 to {n}: cards in a job's hands {a:.0f} to {b:.0f} percent, "
+        aria2="Two line charts against the number of agents sharing one machine, 1 to {n}: cards with a job on them {a:.0f} to {b:.0f} percent, "
               "working time lost {c:.1f} to {d:.1f} percent; advised {o}-{p} agents"),
     "zh-CN": dict(
         t1="一个 agent 独占一台 8 卡服务器时",
@@ -59,16 +61,17 @@ T = {
         need="只有这一段需要显卡",
         bar2="这时它那台服务器的 8 张显卡在干什么",
         bar2_sub="占全部时间的比例，8 张卡平均",
-        cards=("真正在算", "被任务占着但没在算（加载、拷数据）", "空着"),
+        cards=("GPU 利用率：显卡在算", "卡上有任务但没在算（加载、拷数据）", "空着"),
         t2="几个 agent 共用一台 8 卡服务器",
         s2=f"1–{K}：真实的 {K} 个 agent，取这么多个的每一种组合按 HotDesk 的规则重放（线是平均）。{K + 1}–{N}（空心点）：把它们的记录再用一遍推算的",
-        p1="显卡被任务占着的时间，和真正在算的时间", p1_sub="占全部时间的比例，8 张卡平均", held="被任务占着", comp="真正在算",
+        p1="卡上有任务的时间（别人用不了），和 GPU 利用率（显卡在算）", p1_sub="占全部时间的比例，8 张卡平均", held="卡上有任务", comp="GPU 利用率",
+        note="卡上有任务：从任务第一次把东西放上卡到它退出，这段时间别人用不了这张卡。GPU 利用率：其中显卡真的在跑 kernel 的时间（其余是加载、拷数据、两次 kernel 之间的 CPU 活）。",
         p2="agent 因为等卡多花的时间", p2_sub="等卡 ÷（干活 + 等卡）",
         advise=f"建议：{OK0}–{OK1} 个", full="满了", crowded="太挤",
         x="共用这台机器的 agent 数（1 = 每个 agent 独占一台）",
-        cap=f"{K} 个一起用时的实测：显卡被任务占着 {A['cards_held_pct']:.0f}% 的时间，agent 多花了 {A['time_lost_pct']:.1f}% 的时间。",
+        cap=f"{K} 个一起用时的实测：卡上有任务的时间占 {A['cards_held_pct']:.0f}%，agent 多花了 {A['time_lost_pct']:.1f}% 的时间。",
         aria1="两条分段条：agent 独占一台服务器时，干活时间里 {a:.0f}% 在思考、{b:.0f}% 在跑不用卡的命令、{c:.0f}% 任务在卡上；它那台服务器的显卡 {d:.0f}% 的时间在算、{e:.0f}% 的时间空着",
-        aria2="两张折线图，横轴是共用一台机器的 agent 数（1 到 {n}）：显卡被占用的时间从 {a:.0f}% 到 {b:.0f}%，agent 多花的时间从 {c:.1f}% 到 {d:.1f}%；建议 {o}–{p} 个"),
+        aria2="两张折线图，横轴是共用一台机器的 agent 数（1 到 {n}）：卡上有任务的时间从 {a:.0f}% 到 {b:.0f}%，agent 多花的时间从 {c:.1f}% 到 {d:.1f}%；建议 {o}–{p} 个"),
 }
 # the first three slots of the palette the other README picture uses (validated as neighbours on both backgrounds;
 # two of them are light on white, so every value is printed next to its mark)
@@ -240,6 +243,10 @@ def draw_sharing(lang):
     panel(o, 600, y1, w, h, (("time_lost_pct", "c1", "l1", True),), ymax, t["p2"], t["p2_sub"], pct1, t, zone=True, limits=((5.0, t["full"]), (10.0, t["crowded"])),
           tick=pct0 if ymax % 4 == 0 else pct1)
     yc = y1 + h + 66
+    for ln in wrap(t["note"], W - 64, 12.5):                # what the two lines of the left panel mean
+        o.append(f'<text class="s" x="28" y="{yc}">{esc(ln)}</text>')
+        yc += 18
+    yc += 6
     for ln in wrap(t["cap"], W - 64, 12.5):
         o.append(f'<text class="s" x="28" y="{yc}">{esc(ln)}</text>')
         yc += 18
@@ -268,7 +275,7 @@ def block(lang):
             "",
             f"**Advice: {OK0} to {OK1} agents on one 8-card server.**",
             "",
-            f"- {OK0}-{OK1} agents: the cards are in a job's hands {lo['cards_held_pct']['mean']:.0f}-{hi['cards_held_pct']['mean']:.0f} % of the time (alone: {HELD1:.0f} %), and an agent loses "
+            f"- {OK0}-{OK1} agents: a job is on the cards {lo['cards_held_pct']['mean']:.0f}-{hi['cards_held_pct']['mean']:.0f} % of the time (alone: {HELD1:.0f} %), and an agent loses "
             f"{lo['time_lost_pct']['mean']:.0f}-{hi['time_lost_pct']['mean']:.0f} % of its working time waiting for a card.",
             f"- {FULL} is the limit ({f5['time_lost_pct']['mean']:.0f} % lost, the busiest agent {f5['worst_session_time_lost_pct']['mean']:.0f} %); from {ADV['too_many_from']} on, add a server.",
             f"- Mix light and heavy agents (alone, the heaviest one here keeps {worst:.0f} % of a server busy); watch `hotdesk load` - under 5 % of the agents' time spent waiting there is room,",
@@ -286,7 +293,7 @@ def block(lang):
         "",
         f"**建议：一台 8 卡服务器放 {OK0}–{OK1} 个 agent。**",
         "",
-        f"- {OK0}–{OK1} 个：显卡被任务占着 {lo['cards_held_pct']['mean']:.0f}%–{hi['cards_held_pct']['mean']:.0f}% 的时间（独占时 {HELD1:.0f}%），agent 因为等卡只多花 "
+        f"- {OK0}–{OK1} 个：卡上有任务的时间占 {lo['cards_held_pct']['mean']:.0f}%–{hi['cards_held_pct']['mean']:.0f}%（独占时 {HELD1:.0f}%），agent 因为等卡只多花 "
         f"{lo['time_lost_pct']['mean']:.0f}%–{hi['time_lost_pct']['mean']:.0f}% 的时间。",
         f"- {FULL} 个是上限（多花约 {f5['time_lost_pct']['mean']:.0f}%，最忙的那个约 {f5['worst_session_time_lost_pct']['mean']:.0f}%）；{ADV['too_many_from']} 个起就该加机器。",
         f"- 怎么用：轻的重的搭着放（这里最重的一个 agent 独占时就占着 {worst:.0f}% 的机器）；用 `hotdesk load` 看 agent 等卡占的时间——5% 以下可以再加，超过 10% 挪走一个；",
@@ -332,10 +339,10 @@ def page(lang):
               f"| the model thinking and writing | {AP['thinking']:.0f} % ({AL['thinking_pct_by_agent']['min']}-{AL['thinking_pct_by_agent']['max']} % by agent) | {MPH['thinking']} min |",
               f"| commands that need no card (compiling, building, editing, moving files, looking at results) | {AP['other_commands']:.0f} % | {MPH['other_commands']} min |",
               f"| a job of the agent on a card | {AP['on_cards']:.0f} % ({AL['on_cards_pct_by_agent']['min']}-{AL['on_cards_pct_by_agent']['max']} % by agent) | {MPH['on_cards']} min |", "",
-              f"While a job has a card, the card computes {A['computing_pct_of_held']:.0f} % of the time (the rest: loading, copying, the program's own CPU work between kernels) - {AL['computing_pct_of_working']:.0f} % of the",
-              f"agent's working time. With a server to itself an agent has its cards in a job's hands {HELD1:.0f} % of the time ({AL['cards_held_pct']['min']:.0f}-{AL['cards_held_pct']['max']:.0f} % by agent) and computing {COMP1:.0f} %.",
+              f"While a job is on a card, GPU utilization is {A['computing_pct_of_held']:.0f} % (the rest of the time: loading, copying, the program's own CPU work between kernels) - {AL['computing_pct_of_working']:.0f} % of the",
+              f"agent's working time. With a server to itself, a job is on its cards {HELD1:.0f} % of the time ({AL['cards_held_pct']['min']:.0f}-{AL['cards_held_pct']['max']:.0f} % by agent) and GPU utilization is {COMP1:.0f} %.",
               "The second row is what is left of the commands' time after the time on cards; it also holds the seconds a GPU job loads before it takes its card.", "",
-              "| agent | thinking | commands | of which its jobs on cards | jobs on cards ÷ working time | alone: cards in a job's hands | card computing while a job has it |", "|---|---|---|---|---|---|---|"]
+              "| agent | thinking | commands | of which its jobs on cards | jobs on cards ÷ working time | alone: a job on the cards | GPU utilization while a job is on the card |", "|---|---|---|---|---|---|---|"]
         L += [f"| {t['id']} | {t['thinking_h']:.0f} h | {t['commands_h'] - t['waited_h']:.0f} h | {t['jobs_on_cards_h']:.1f} h | {100 * t['jobs_on_cards_h'] / alone_h(t):.0f} % | {t['cards_held_alone_pct']:.0f} % | {t['computing_pct_of_held']:.0f} % |" for t in TS]
         L += ["",
               f"**One agent in detail** (agent {EX['task']}, {EX['hours']:.1f} hours while it shared the machine, {EX['lines']} lines of work). Its lines run every command through one wrapper that says",
@@ -356,16 +363,17 @@ def page(lang):
               "|---|---|---|---|---|---|"]
         L += [f"| {t['id']} | {t['jobs']:,} | {cards(t)} | {t['card_hours']:.0f} | {t['job_on_cards_p50_s']:.0f} s | {t['starts_without_a_card']:,} |" for t in TS]
         L += [f"| all | {A['jobs']:,} | | {A['card_hours']:.0f} | | {A['starts_without_a_card']:,} |", "",
-              "\"Card computing\": a sampler on the machine read the driver's busy percentage of every card each 5 seconds for the last",
+              "\"A job on the card\": from the moment a job first puts something on a card until it exits; nobody else can use the card meanwhile (from HotDesk's own log, exact).",
+              "\"GPU utilization\": the share of the time the card really computes - a sampler on the machine read the driver's busy percentage of every card each 5 seconds for the last",
               f"{A['sampled_hours']:.1f} of the {D['hours']:.0f} hours; what a card computed in a period is credited to the agent whose job had the card.", "",
               "## Several agents on one machine", "",
-              "| agents | choices | cards in a job's hands | cards computing | a GPU job waits | jobs that wait at all | working time an agent loses | the agent that loses most | GPU jobs per hour |",
+              "| agents | choices | a job on the cards | GPU utilization | a GPU job waits | jobs that wait at all | working time an agent loses | the agent that loses most | GPU jobs per hour |",
               "|---|---|---|---|---|---|---|---|---|"]
         L += [f"| {r['n']}{' ¹' if r['repeated'] else ''} | {r['choices']} | {m(r['cards_held_pct'], 0, ' %')} | {m(r['cards_computing_pct'], 0, ' %')} | {m(r['wait_per_job_s'], 0, ' s')} | {m(r['jobs_that_waited_pct'], 0, ' %')} | "
               f"{m(r['time_lost_pct'], 1, ' %')} | {m(r['worst_session_time_lost_pct'], 1, ' %')} | {r['jobs_per_hour']['mean']:.0f} |" for r in ROWS]
         L += ["",
               f"¹ More agents than there were: all {K}, plus the records of some of them used a second time, moved by half the period.", "",
-              f"Measured with all {K}: cards in a job's hands {A['cards_held_pct']:.0f} % of the time (computing {A['cards_computing_pct_while_sampled']:.0f} % in the hours the sampler ran), a GPU job waited",
+              f"Measured with all {K}: a job on the cards {A['cards_held_pct']:.0f} % of the time (GPU utilization {A['cards_computing_pct_while_sampled']:.0f} % in the hours the sampler ran), a GPU job waited",
               f"{A['wait_per_job_s']:.0f} s on average, the agents lost {A['time_lost_pct']:.1f} % of their working time.", "",
               f"**What to take from it.** {OK0} to {OK1} agents of this kind on one 8-card server: the cards are used two to three times as much as with a server each, and an agent loses",
               f"{row[OK0]['time_lost_pct']['mean']:.0f}-{row[OK1]['time_lost_pct']['mean']:.0f} % of its time. {FULL} is the limit: {row[FULL]['time_lost_pct']['mean']:.0f} % on average, "
@@ -398,10 +406,10 @@ def page(lang):
               f"| 模型在想、在写 | {AP['thinking']:.0f}%（各 agent {AL['thinking_pct_by_agent']['min']}–{AL['thinking_pct_by_agent']['max']}%） | {MPH['thinking']} 分钟 |",
               f"| 跑不用卡的命令（编译、构建、改文件、同步文件、看结果） | {AP['other_commands']:.0f}% | {MPH['other_commands']} 分钟 |",
               f"| 它的任务在卡上 | {AP['on_cards']:.0f}%（各 agent {AL['on_cards_pct_by_agent']['min']}–{AL['on_cards_pct_by_agent']['max']}%） | {MPH['on_cards']} 分钟 |", "",
-              f"任务占着卡的时候，显卡真正在算的时间占 {A['computing_pct_of_held']:.0f}%（其余是加载、拷数据、程序自己在两次 kernel 之间的 CPU 活），相当于 agent 干活时间的 {AL['computing_pct_of_working']:.0f}%。",
-              f"独占一台服务器时，它的显卡被任务占着 {HELD1:.0f}% 的时间（各 agent {AL['cards_held_pct']['min']:.0f}–{AL['cards_held_pct']['max']:.0f}%），真正在算 {COMP1:.0f}%。",
+              f"卡上有任务的时候，GPU 利用率是 {A['computing_pct_of_held']:.0f}%（其余时间在加载、拷数据、程序自己在两次 kernel 之间的 CPU 活），相当于 agent 干活时间的 {AL['computing_pct_of_working']:.0f}%。",
+              f"独占一台服务器时，卡上有任务的时间占 {HELD1:.0f}%（各 agent {AL['cards_held_pct']['min']:.0f}–{AL['cards_held_pct']['max']:.0f}%），GPU 利用率 {COMP1:.0f}%。",
               "第二行是命令的时间里去掉“在卡上”以后剩下的部分，用卡的任务上卡之前加载的那几秒也在里面。", "",
-              "| agent | 思考 | 跑命令 | 其中任务在卡上 | 任务在卡上 ÷ 干活时间 | 独占时显卡被占的时间 | 占着卡时显卡在算 |", "|---|---|---|---|---|---|---|"]
+              "| agent | 思考 | 跑命令 | 其中任务在卡上 | 任务在卡上 ÷ 干活时间 | 独占时卡上有任务的时间 | 卡上有任务时的 GPU 利用率 |", "|---|---|---|---|---|---|---|"]
         L += [f"| {t['id']} | {t['thinking_h']:.0f} 小时 | {t['commands_h'] - t['waited_h']:.0f} 小时 | {t['jobs_on_cards_h']:.1f} 小时 | {100 * t['jobs_on_cards_h'] / alone_h(t):.0f}% | {t['cards_held_alone_pct']:.0f}% | {t['computing_pct_of_held']:.0f}% |" for t in TS]
         L += ["",
               f"**一个 agent 的细账**（agent {EX['task']}，{EX['hours']:.1f} 小时，当时它在和别人共用，{EX['lines']} 条线）。它的每条线都经同一个包装脚本跑命令，脚本里写明这条命令要不要卡，并且每次运行留一份记录，",
@@ -420,15 +428,16 @@ def page(lang):
               "|---|---|---|---|---|---|"]
         L += [f"| {t['id']} | {t['jobs']:,} | {cards(t)} | {t['card_hours']:.0f} | {t['job_on_cards_p50_s']:.0f} 秒 | {t['starts_without_a_card']:,} |" for t in TS]
         L += [f"| 合计 | {A['jobs']:,} | | {A['card_hours']:.0f} | | {A['starts_without_a_card']:,} |", "",
-              f"“显卡在算”：机器上一个采样程序每 5 秒读一次驱动给出的每张卡的忙碌比例，覆盖了这 {D['hours']:.0f} 小时里的后 {A['sampled_hours']:.1f} 小时；一张卡在某段时间里算了多少，记到当时占着它的那个 agent 头上。", "",
+              "“卡上有任务”：从任务第一次把东西放上卡到它退出，这段时间别人用不了这张卡（来自 HotDesk 自己的记录，是准的）。",
+              f"“GPU 利用率”：显卡真的在算的时间占比——机器上一个采样程序每 5 秒读一次驱动给出的每张卡的忙碌比例，覆盖了这 {D['hours']:.0f} 小时里的后 {A['sampled_hours']:.1f} 小时；一张卡在某段时间里算了多少，记到当时占着它的那个 agent 头上。", "",
               "## 几个 agent 共用一台机器", "",
-              "| agent 数 | 组合数 | 显卡被任务占着 | 显卡真正在算 | 一个用卡的任务平均等 | 等过卡的任务 | agent 因为等卡多花的时间 | 多花最多的那个 agent | 每小时用卡的任务 |",
+              "| agent 数 | 组合数 | 卡上有任务 | GPU 利用率 | 一个用卡的任务平均等 | 等过卡的任务 | agent 因为等卡多花的时间 | 多花最多的那个 agent | 每小时用卡的任务 |",
               "|---|---|---|---|---|---|---|---|---|"]
         L += [f"| {r['n']}{' ¹' if r['repeated'] else ''} | {r['choices']} | {m(r['cards_held_pct'], 0, '%')} | {m(r['cards_computing_pct'], 0, '%')} | {m(r['wait_per_job_s'], 0, ' 秒')} | {m(r['jobs_that_waited_pct'], 0, '%')} | "
               f"{m(r['time_lost_pct'], 1, '%')} | {m(r['worst_session_time_lost_pct'], 1, '%')} | {r['jobs_per_hour']['mean']:.0f} |" for r in ROWS]
         L += ["",
               f"¹ 比真实的 agent 多：{K} 个全上，再把其中几个的记录错开半个周期重用一遍。", "",
-              f"{K} 个一起用时的实测：显卡被任务占着 {A['cards_held_pct']:.0f}% 的时间（采样覆盖的那些小时里真正在算 {A['cards_computing_pct_while_sampled']:.0f}%），一个用卡的任务平均等 {A['wait_per_job_s']:.0f} 秒，",
+              f"{K} 个一起用时的实测：卡上有任务的时间占 {A['cards_held_pct']:.0f}%（采样覆盖的那些小时里 GPU 利用率 {A['cards_computing_pct_while_sampled']:.0f}%），一个用卡的任务平均等 {A['wait_per_job_s']:.0f} 秒，",
               f"agent 多花了 {A['time_lost_pct']:.1f}% 的时间。", "",
               f"**怎么用这些数。** 这样的 agent，一台 8 卡服务器放 {OK0}–{OK1} 个：显卡的使用是各占一台时的两到三倍，agent 只多花 {row[OK0]['time_lost_pct']['mean']:.0f}%–{row[OK1]['time_lost_pct']['mean']:.0f}% 的时间。",
               f"{FULL} 个是上限：平均多花 {row[FULL]['time_lost_pct']['mean']:.0f}%，最忙的那个 {row[FULL]['worst_session_time_lost_pct']['mean']:.0f}%。{ADV['too_many_from']} 个起，等卡涨得比显卡的使用快。",

@@ -19,11 +19,11 @@ the waiting for cards that sharing brought is taken out, as it would not be ther
 | commands that need no card (compiling, building, editing, moving files, looking at results) | 19 % | 11 min |
 | a job of the agent on a card | 14 % (6-24 % by agent) | 8 min |
 
-While a job has a card, the card computes 43 % of the time (the rest: loading, copying, the program's own CPU work between kernels) - 6 % of the
-agent's working time. With a server to itself an agent has its cards in a job's hands 14 % of the time (3-31 % by agent) and computing 6 %.
+While a job is on a card, GPU utilization is 43 % (the rest of the time: loading, copying, the program's own CPU work between kernels) - 6 % of the
+agent's working time. With a server to itself, a job is on its cards 14 % of the time (3-31 % by agent) and GPU utilization is 6 %.
 The second row is what is left of the commands' time after the time on cards; it also holds the seconds a GPU job loads before it takes its card.
 
-| agent | thinking | commands | of which its jobs on cards | jobs on cards ÷ working time | alone: cards in a job's hands | card computing while a job has it |
+| agent | thinking | commands | of which its jobs on cards | jobs on cards ÷ working time | alone: a job on the cards | GPU utilization while a job is on the card |
 |---|---|---|---|---|---|---|
 | A | 80 h | 46 h | 30.1 h | 24 % | 24 % | 52 % |
 | B | 31 h | 12 h | 9.6 h | 22 % | 11 % | 30 % |
@@ -59,12 +59,13 @@ HotDesk's (its event log knows every job, every card and every wait to the milli
 | E | 1,045 | 623 x 1, 368 x 2, 45 x 4, 9 x 8 | 11 | 13 s | 290 |
 | all | 3,697 | | 197 | | 5,069 |
 
-"Card computing": a sampler on the machine read the driver's busy percentage of every card each 5 seconds for the last
+"A job on the card": from the moment a job first puts something on a card until it exits; nobody else can use the card meanwhile (from HotDesk's own log, exact).
+"GPU utilization": the share of the time the card really computes - a sampler on the machine read the driver's busy percentage of every card each 5 seconds for the last
 38.6 of the 48 hours; what a card computed in a period is credited to the agent whose job had the card.
 
 ## Several agents on one machine
 
-| agents | choices | cards in a job's hands | cards computing | a GPU job waits | jobs that wait at all | working time an agent loses | the agent that loses most | GPU jobs per hour |
+| agents | choices | a job on the cards | GPU utilization | a GPU job waits | jobs that wait at all | working time an agent loses | the agent that loses most | GPU jobs per hour |
 |---|---|---|---|---|---|---|---|---|
 | 1 | 5 | 14 % (3-31) | 6 % (0-16) | 1 s (0-6) | 3 % (0-16) | 0.4 % (0.0-2.1) | 0.4 % (0.0-2.1) | 19 |
 | 2 | 10 | 22 % (7-43) | 9 % (1-19) | 4 s (0-17) | 7 % (0-23) | 1.1 % (0.0-4.5) | 1.5 % (0.0-5.7) | 34 |
@@ -77,7 +78,7 @@ HotDesk's (its event log knows every job, every card and every wait to the milli
 
 ¹ More agents than there were: all 5, plus the records of some of them used a second time, moved by half the period.
 
-Measured with all 5: cards in a job's hands 51 % of the time (computing 25 % in the hours the sampler ran), a GPU job waited
+Measured with all 5: a job on the cards 51 % of the time (GPU utilization 25 % in the hours the sampler ran), a GPU job waited
 19 s on average, the agents lost 4.2 % of their working time.
 
 **What to take from it.** 3 to 4 agents of this kind on one 8-card server: the cards are used two to three times as much as with a server each, and an agent loses
