@@ -197,3 +197,7 @@ docker stop -t 30 hotdesk && docker rm hotdesk    # way one (stop, not rm -f: it
 | What was tested, results and measured numbers | [docs/testing.md](docs/testing.md) |
 | What supporting another device (NVIDIA, NPU) takes | [docs/devices.md](docs/devices.md) |
 | Before changing code in this repository (for developers and agents) | [CLAUDE.md](CLAUDE.md) |
+
+## License
+
+MIT - see [LICENSE](LICENSE).

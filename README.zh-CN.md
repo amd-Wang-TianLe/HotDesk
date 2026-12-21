@@ -166,3 +166,7 @@ docker stop -t 30 hotdesk && docker rm hotdesk    # 方式一（用 stop，不�
 | 测了什么、结果和实测数字 | [docs/zh-CN/testing.md](docs/zh-CN/testing.md) |
 | 支持别的设备（NVIDIA、NPU）要写什么 | [docs/zh-CN/devices.md](docs/zh-CN/devices.md) |
 | 改这个仓库的代码之前要知道的（给开发者和 agent） | [CLAUDE.md](CLAUDE.md) |
+
+## 许可
+
+MIT，见 [LICENSE](LICENSE)。
