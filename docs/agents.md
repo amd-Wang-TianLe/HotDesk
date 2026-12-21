@@ -133,6 +133,48 @@ What follows from that:
   test's own time limit was 90 minutes. On a shared machine every GPU command needs a limit
   that fits its normal length.
 
+## A block of runs that must stay on the same cards
+
+Some measurements are a block - baseline, variant, variant, baseline - and comparable only if
+all of them ran on the same cards with nobody else in between. Usually every test is its own
+command and is given whatever cards are free at that moment. For a block, do the opposite: make
+the whole block ONE command and let it keep its cards from the first run to the last.
+
+A card belongs to one job at a time; a job is one command with everything it starts; a card
+stays with its job for as long as one of the job's processes is on it; and processes of the
+same command use the cards the command already has without queueing. So start, inside the
+command, one small process per card that goes on the card and then sleeps; run the cases after
+that, from the same command; end the sleepers at the end.
+
+```bash
+docker exec my-agent timeout -k 20 900 bash -c '
+  for i in 0 1 2 3; do
+    python3 -c "import torch, time; torch.zeros(1, device=\"cuda:$i\"); print(\"held $i\", flush=True); time.sleep(3600)" &
+  done
+  sleep 10                       # until the four lines "held" are there
+  python3 case_baseline.py       # every case says cuda:0..3 as usual: the same four real cards each time
+  python3 case_variant.py
+  python3 case_baseline.py
+  kill $(jobs -p)                # the cards are free again (also when the command ends or is killed)
+'
+```
+
+- Start the cases from inside this command. Another `docker exec` is another job: it queues
+  behind the sleepers.
+- Start the sleepers together, one per card. HotDesk counts four processes and lets the command
+  go when four cards are free; it holds nothing while it waits (a program HotDesk has not seen
+  before waits a minute at most). One sleeper that takes four cards looks like a one-card job
+  the first time.
+- The sleepers do no work on the card; each holds a runtime context (a little card memory).
+- Give the block a time limit, and do not let it sit for 10 minutes without a run: a card of a
+  job that does nothing for that long, holds little memory and is wanted by somebody else is
+  lent.
+- This keeps the cards. CPUs and memory bandwidth are still shared (see above).
+
+Measured on an 8 x MI300X machine with one sleeper and three cases one after another in one
+command: HotDesk saw one job, the card was taken once and given back once (after 22 s), and the
+four processes waited 0.0 s each at the gate.
+
 ## Seeing how it goes
 
 On the host (the agents do not see this):
