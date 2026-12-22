@@ -169,7 +169,9 @@ docker exec my-agent timeout -k 20 900 bash -c '
   go when four cards are free; it holds nothing while it waits (a program HotDesk has not seen
   before waits a minute at most). One sleeper that takes four cards looks like a one-card job
   the first time.
-- The sleepers do no work on the card; each holds a runtime context (a little card memory).
+- The sleepers do no work on the card, but each must really be on it: a one-element tensor is
+  enough (with PyTorch about 150 MB of card memory - the runtime's context - and two queues). A
+  process that only initialises the GPU runtime has no queue on the card and does not hold it.
 - Give the block a time limit, and do not let it sit for 10 minutes without a run: a card of a
   job that does nothing for that long, holds little memory and is wanted by somebody else is
   lent.

@@ -24,6 +24,17 @@ were free and waited for the others with cards in its hands.) Processes that bel
 piece of work still see the same cards: while one of them has started its runtime and not yet
 come for its card, another one joins it.
 
+**When a card goes back.** A card is a job's while a process of the job is on it: the driver's
+records show that process with a compute queue on the card, or with more than 64 MB of the
+card's memory (`--vram-budget-mb`). Opening the device, or starting the GPU runtime without
+putting anything on a card, is not being on it. When the last such process has gone the card is
+free - whether or not the command is still running. A command that works in steps therefore has
+its cards only while a step is on them: if somebody is waiting when a step ends, the cards go
+to them, and the command's next step queues like a new job. A later process of a command goes
+straight on only where the command is on a card at that moment. To keep the same cards from the
+first step to the last, keep a process on them
+([a block of runs that must stay on the same cards](agents.md#a-block-of-runs-that-must-stay-on-the-same-cards)).
+
 **Not enough free cards.** Because the choice cannot be changed, a job is not shown the cards
 while fewer are free than it needs. That one call - the start of its GPU runtime - waits; the
 job holds nothing meanwhile and keeps nobody off the machine. It is let go when enough cards are
@@ -83,10 +94,17 @@ others' cards idle. A program asking how much memory is left (`torch.cuda.mem_ge
 themselves by that number and would fail instead of queueing if they were told the truth of
 the moment.
 
-**Long holders.** "Did nothing" = on that card the job is not computing, not copying, its
-memory does not change, and its whole process tree uses less than 5 % of one CPU core - for 10
-minutes. Not lent: holders with more than 10 % of the card's memory; multi-card jobs that are
-waiting for another card. Between a holder waking up and being held, the two jobs are on the
-card together for about 0.05 s. A job that has crashed and whose crash dump is still being
-written is lent without the 10 minutes: it will never use the card again, its process just has
-not gone yet.
+**Long holders.** For every job on every card HotDesk keeps the time since the job last did
+something there. "Did something": a process of the job is computing on that card (looked at
+once a second), has copied data, or its memory there has changed; or - for all cards of the job
+at once - the job's whole process tree has used more than 5 % of one CPU core since the last
+look (every 5 s; `--idle-cpu-pct`): a job that compiles or loads on the CPU is not idle. A card
+is lent when a job that came for it is waiting and the occupant has done nothing there for 10
+minutes (`--idle-lend-s`), holds no more than 10 % of the card's memory (`--lend-max-mem-pct`)
+and is not itself waiting for another card. Each card is judged by itself: a job can have one
+card lent and go on using its others. Nothing is moved - the card stays the owner's. When the
+owner uses it again and the borrower is still there, the owner's processes on that card are
+held until the borrower has left (between waking up and being held the two are on the card
+together for about 0.05 s); with nobody else there it simply goes on. A job that has crashed and
+whose crash dump is still being written is lent without the 10 minutes: it will never use the
+card again, its process just has not gone yet.
