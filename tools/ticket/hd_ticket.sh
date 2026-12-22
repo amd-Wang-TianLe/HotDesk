@@ -37,7 +37,8 @@
 # machine is kept waiting for its cards without a limit - one it has never seen waits a minute at most.
 # The command must use the device numbers 0 .. N-1 only (no HIP_VISIBLE_DEVICES / CUDA_VISIBLE_DEVICES that pick
 # other numbers): any other number is another card, which the job would wait for with its N cards in hand.
-# The ticket is meant for commands of two or more cards; a one-card command needs none.
+# The ticket is meant for commands of two or more cards. A one-card command needs none - unless its process forks
+# a child that touches the GPU too: two processes of the same program are taken for two cards (use N = 1 then).
 set -u
 usage() { echo "usage: hd_ticket.sh N [--] command ...      (N = how many cards, 1 or more)" >&2; exit 2; }
 n=${1:-}; [ $# -ge 1 ] && shift

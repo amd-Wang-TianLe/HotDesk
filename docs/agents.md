@@ -211,7 +211,12 @@ are free. What it adds to the block written by hand:
 To mind: the command must use the device numbers 0..N-1 only (any other number is another card,
 which it would wait for with its N cards in hand); a ticket that is killed outright (KILL) takes
 its sleepers with it but nobody stops the command - stop a ticket with TERM; and what starts the
-ticket should not have touched the GPU itself. A command of one card needs no ticket.
+ticket should not have touched the GPU itself.
+
+A command of one card with one process on it needs no ticket. One whose process forks a child
+that touches the GPU too (a test that runs one case in a subprocess) does: HotDesk counts two
+processes of the same program and waits for two free cards before it lets the command start -
+it then takes one. `hd_ticket.sh 1 -- command` makes the count one.
 
 Measured on an 8 x MI300X machine (seven cards to give, all of them in use): a ticket for four
 cards, started in a container where it had never run, waited 82 s at its start holding nothing -
