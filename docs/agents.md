@@ -170,8 +170,9 @@ docker exec my-agent timeout -k 20 900 bash -c '
   before waits a minute at most). One sleeper that takes four cards looks like a one-card job
   the first time.
 - The sleepers do no work on the card, but each must really be on it: a one-element tensor is
-  enough (with PyTorch about 150 MB of card memory - the runtime's context - and two queues). A
-  process that only initialises the GPU runtime has no queue on the card and does not hold it.
+  enough (with PyTorch: two queues, and 150 to 500 MB of card memory for the runtime's context,
+  depending on the PyTorch and ROCm version). A process that only initialises the GPU runtime has
+  no queue on the card and does not hold it.
 - Give the block a time limit, and do not let it sit for 10 minutes without a run: a card of a
   job that does nothing for that long, holds little memory and is wanted by somebody else is
   lent.
@@ -180,6 +181,43 @@ docker exec my-agent timeout -k 20 900 bash -c '
 Measured on an 8 x MI300X machine with one sleeper and three cases one after another in one
 command: HotDesk saw one job, the card was taken once and given back once (after 22 s), and the
 four processes waited 0.0 s each at the gate.
+
+### The same, packed up: a queue ticket
+
+`tools/ticket/hd_ticket.sh` does this for any command:
+
+```bash
+docker exec my-agent bash /tmp/hd_ticket.sh 4 -- timeout -k 20 4500 bash block.sh
+```
+
+It starts four sleepers (`hd_sleep.py`, which lies next to it - under the same path in every
+container, for example `/tmp`), waits until each is on its card, and then runs the command, which
+finds cards 0..3 its own. When the command ends, however it ends, the sleepers go and the cards
+are free. What it adds to the block written by hand:
+
+- **The command's own time limit does not run while it queues.** The sleepers wait at the start
+  of their GPU runtime, holding nothing, for as long as it takes: they are the same program every
+  time, so HotDesk knows it from its first use on the machine (a program it has not seen waits a
+  minute at most and then takes cards one by one). Put the command's limit inside the ticket, as
+  above - it starts when the cards are there. `HD_TICKET_WAIT_S=<seconds>` makes the ticket
+  itself give up (exit code 4).
+- **The command runs as without the ticket.** It gets the ticket's environment, working
+  directory and standard input; its exit code is the ticket's (2, 3 and 4 are the ticket's own:
+  wrong call, a sleeper failed, no cards in time - the command was not started then). TERM, INT,
+  HUP and QUIT sent to the ticket are passed on to the command.
+- **A mark for tools.** When all cards are taken the ticket writes `hd_ticket: N cards after S s`
+  to standard error and, with `HD_TICKET_READY=<file>`, the time into that file.
+
+To mind: the command must use the device numbers 0..N-1 only (any other number is another card,
+which it would wait for with its N cards in hand); a ticket that is killed outright (KILL) takes
+its sleepers with it but nobody stops the command - stop a ticket with TERM; and what starts the
+ticket should not have touched the GPU itself. A command of one card needs no ticket.
+
+Measured on an 8 x MI300X machine (seven cards to give, all of them in use): a ticket for four
+cards, started in a container where it had never run, waited 82 s at its start holding nothing -
+a program not seen before would have been let go after 60 s - and got exactly the four cards of
+the ticket that had just ended. A ticket that gave up while it waited (`HD_TICKET_WAIT_S`) left
+nothing behind.
 
 ## Seeing how it goes
 

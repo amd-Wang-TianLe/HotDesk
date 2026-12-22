@@ -31,7 +31,8 @@ hotdesk/
 bin/hotdesk       runs the command line from a checkout
 deploy/           hotdesk-container.sh (run as one container), hotdesk.service (systemd example)
 tests/unit/       no GPU needed: test_jobs, test_policy, test_looks, test_viewfs, test_selfcheck, test_load, test_order, test_start,
-                  test_churn (made-up jobs through the daemon's start rules on a simulated clock); test_pause needs root + cgroup v2; test_view_detach needs root + the AMD driver's files (a real view, a real viewer)
+                  test_churn (made-up jobs through the daemon's start rules on a simulated clock); test_pause needs root + cgroup v2; test_view_detach needs root + the AMD driver's files (a real view, a real viewer);
+                  test_ticket.sh (what tools/ticket does around the command it runs, tried without cards)
 tests/gpu/        scenarios on real cards (s00 ... s12), lib.py = the bench, run_all.sh, in_container.sh (no sudo)
 tests/progs/      five test programs doing the same work (Python, Python-then-compile, HIP, assembly, prebuilt binary);
                   build.sh and the Python one take the compile target from the machine's cards (gfx942, gfx950 ...)
@@ -39,7 +40,8 @@ tests/probes/     q_all.py (asks about the cards in five ways), inspect_proc.py,
                   view_relay_race.py / view_kill_hang.py: bursts of jobs while the viewer is killed or ended
 tests/fake/       stand-ins that spawn commands the way Claude Code / Codex / Gemini CLI do
 tools/            referee.py (independent check from driver records), observe.py (log-only gate), make_diagram.py,
-                  replay_log.py (a real event log through the daemon's own start rules, on a simulated clock)
+                  replay_log.py (a real event log through the daemon's own start rules, on a simulated clock);
+                  ticket/ (hd_ticket.sh + hd_sleep.py, for the tasks: queue for N cards first, then run a command on them)
 docs/             user documentation (English), docs/zh-CN/ (Chinese), docs/img/ (README picture);
                   docs/agents.md = what to tell the tasks that run under HotDesk
 ```
@@ -48,6 +50,7 @@ docs/             user documentation (English), docs/zh-CN/ (Chinese), docs/img/
 
 ```bash
 for t in jobs policy looks viewfs selfcheck load order start churn; do python3 tests/unit/test_$t.py | tail -1; done
+bash tests/unit/test_ticket.sh                 # the queue ticket without cards: PASS / FAIL lines, about 25 s
 sudo python3 tests/unit/test_pause.py          # root + cgroup v2
 sudo python3 tests/unit/test_view_detach.py    # root + a machine with AMD GPUs
 
