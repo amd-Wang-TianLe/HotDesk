@@ -271,6 +271,41 @@ b.check("F. 8 张卡全忙时它再来：小工具照常查完不等，脚本在
         f"在等的任务 {waiting}；等的是脚本（{sw[0]['program'].split('/')[-1] if sw else '?'}），等了 {sg[0]['waited']:.1f} 秒，占卡的任务结束后 {f3_start - fl_end:.2f} 秒开始算"
         if sg and F3.result else f"在等 {waiting}，卡上 {on_cards}，{sw[:1]}")
 
+# ---- G. a command that works in pieces (a test runner whose own process keeps a GPU runtime open) -----------------
+#         Four cards are held throughout. The runner's first test is one process on one card. While it pauses, another
+#         job takes two of the four free cards. Its second test has four workers: it is a new start - counting was
+#         right for this command last time, so four are expected, not the one of the first test - and it waits at its
+#         start for four free cards, holding nothing, until the other job is done. A third test of four follows at once.
+#         (Before: every test went back to the cards of the first one, took those that were free and waited for the
+#         others with cards in its hands.)
+t_g = time.time()
+its5 = b.iters_for("py", 5.0)
+GH = [b.add(f"GH{i}", "bin", (c1, c2)[i % 2], seconds=75.0, device=0) for i in range(4)]
+G = b.add("G", "py", c3, iters=its5, at=1.0,
+          argv=["python3", "/hd/tests/progs/py_runner.py", "--label", "G", "--kind", "py", "--cards", "0;0,1,2,3;0,1,2,3", "--iters", str(its5),
+                "--tests", "3", "--gap", "14;1"])
+G.nproc = 9
+GX = launcher("GX", "asm", "0,1", 24.0, c2, at=16.0)
+h = b.start(GH + [G, GX])
+seen_waiting = b.wait_for(lambda: b.starting().get("G") == 4, timeout=60.0)
+held_then = sorted(x for labs in b.occupied().values() for x in labs)
+b.wait(h, 300)
+b.check_results(GH + [G, GX])
+b.lap()
+ph = [e for e in b.events_list() if e["ev"] == "phase" and e["t"] >= t_g]
+sw, sg, _ = waits_of("G")
+tests = {n: [r for r in G.results() if str(r.get("label", "")).startswith(f"G{n}.")] for n in (1, 2, 3)}
+g2_start, gx_end = min((r["t_loop0"] for r in tests[2]), default=0.0), end_of(GX)
+b.check("G. 一条命令里接连跑几个测试（跑测试的进程自己一直开着显卡运行库）：第一个测试用过卡、还回去以后，第二个测试算新的一次起步，旧的卡顺序作废",
+        len(ph) == 1 and ph[0].get("used") is True and len(tests[1]) == 1, str(ph[:2]))
+b.check("G. 第一个测试 1 张卡、第二个测试 4 个进程：按数到的 4 个进程估（这条命令上次数得对），在起步那一步等够四张空卡，等的时候一张卡也不占",
+        seen_waiting and held_then == ["GH0", "GH1", "GH2", "GH3", "GX", "GX"] and any(e["needs"] == 4 and e.get("how") == "counted processes" for e in sw)
+        and len(sg) >= 1 and sg[-1]["why"] == "cards free",
+        f"它在等的时候卡上是 {held_then}；等了 {sg[-1]['waited']:.1f} 秒" if sg else f"在等 {seen_waiting}，卡上 {held_then}，{sw[-1:]}")
+b.check("G. 占卡的任务一结束它就上：四个进程一起开始算；紧接着的第三个测试（也是 4 张）不用等，结果都正确",
+        len(tests[2]) == 4 and -0.05 <= g2_start - gx_end < 5.0 and max(r["t_loop0"] for r in tests[2]) - g2_start < 2.0 and len(tests[3]) == 4,
+        f"占卡的任务结束后 {g2_start - gx_end:.2f} 秒开始算，四个进程前后差 {max(r['t_loop0'] for r in tests[2]) - g2_start:.2f} 秒" if tests[2] else "没有第二个测试的结果")
+
 # ---- E. every card held by a job that does nothing: the waiting job borrows one ----------------------------------
 its2 = b.iters_for("hip", 2.0)
 H = [b.add(f"H{i}", "hip", (c1, c2)[i % 2], iters=its2, device=0, extra=["--hold", "40"]) for i in range(8)]

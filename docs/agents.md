@@ -91,6 +91,10 @@ Reordered, the same tests keep their cards for a fraction of the time (numbers i
    such questions from the task's configuration during the preparation, and check with
    `hotdesk status` or the event log that the job's `order` event comes right before its first
    `card_taken`.
+   A command that runs several tests one after another needs no special care: once a test has
+   left its cards, the next one is given cards anew (also when the runner's own process keeps a
+   GPU runtime open). Only worker processes that stay alive between tests and use cards again
+   come back to the cards they saw first - let workers exit with their test.
    The same for steps that never use a card: a compile step that starts eight processes, each
    of which initialises the runtime (`torch.cuda.is_available()`, `device_count()`; importing
    torch alone does not), looks like an 8-card job the first time HotDesk sees it and may wait

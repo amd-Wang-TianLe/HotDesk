@@ -123,8 +123,20 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
     minutes (`CoreDumping: 1` in `/proc/<pid>/status`, `jobs.dumping_core`). It will never compute
     again, so its card may be lent at once - under the same memory limit as any lent card.
 13. **The card order is decided at the first runtime start of a job's process, and dropped again
-    when that process exits without having come for a card** (`on_runtime_start`, `orders`). Helper
-    programs that only ask which GPU model this is therefore do not pin anything. A process that
+    when that process exits without having come for a card - or when the job has used its cards,
+    left them all, and starts a runtime again** (`on_runtime_start`, `orders`, `phase_over`). Helper
+    programs that only ask which GPU model this is therefore do not pin anything, and a command that
+    works in pieces (a CI script, a test runner whose own process keeps a runtime open) gets its cards
+    anew for each piece: in service such a command went back to the four cards of its first test,
+    took the three that were free and held them for ten minutes waiting for the fourth. What keeps an
+    order alive: the job is on a card or at the gate; or one of its processes has started its runtime
+    under this order and not come for its card yet (`yet_to_come`: the ranks of one test must see the
+    same cards) - unless that process is an ancestor of the one that starts now (the runner itself).
+    What a later piece needs is what the command used last time - unless counting its processes was right then
+    (`count_ok`; a job's workers are counted as they come, `make_order`): more processes than cards last time
+    means that many (a four-worker test after a one-card test), fewer means the old number as a guess that is
+    waited for `start_wait_s` at most (`expected_cards`: "remembered (it varies)"). In two days of service the
+    next piece took the same number in 2,572 of 2,576 cases. A process that
     starts the runtime early and uses a card minutes later arrives with a stale order: other jobs
     keep its first cards out of their way for `promise_s` only (`pick_order`,
     `tests/unit/test_order.py`). The cure is in the program (docs/agents.md, "Start the GPU runtime
@@ -191,6 +203,22 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
     judge a change of the rule before it meets real cards (which card a job gets depends on who came a second
     earlier: it replays several times with jittered pauses; give it `--groups` or it is far too pessimistic).
 
+15. **A reserved card is still seen by every container; hiding it in the view alone breaks every program**
+    (`--reserve-cards`). A reserved card is never handed out and comes last in every job's card order, but programs
+    count it: a job that touches it - a job on all cards, one told to use "cards 4,5,6,7", `cuda:7` on an 8-card
+    machine - takes what it can get and waits for the reserved card for ever with the others in its hands (a job that
+    needs more cards than can be given is let go at its start, 14: the number may be a wrong guess). Tell the tasks:
+    use the cards from 0, at most as many as can be given (docs/agents.md).
+    What was tried and must not be tried again that way: answering the reserved card's entry in the view like the
+    kernel answers for a card a container was not given (EPERM). Unit tests passed; on real cards every program in
+    every container failed with "no ROCm-capable device is detected" (`s04_cards` part I of that version: 12 checks).
+    The most likely reason, read from the runtime's source and not traced: it also asks the driver itself for the
+    devices of the process (`AMDKFD_IOC_GET_PROCESS_APERTURES_NEW`) and gives up when that list has a card the
+    topology files did not show; the kernel leaves a card out of that list only for a container whose device cgroup
+    does not allow the card's render node (that case works: `s04_cards` part H). So hiding would have to be done
+    there (start the container without that device, or deny it in the container's device cgroup), or the gate would
+    have to refuse a call for a reserved card at once instead of parking it. Neither is built.
+
 ## Bugs the tests found (and which test now guards each)
 
 | what happened | cause | guard |
@@ -214,6 +242,8 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
 | in service: a 4-card job took two cards and waited 2 min 39 s at the gate for the other two, four other cards free | "as its program last time" was the launcher's last job anywhere: a 2-card job in another container, a second earlier | `tests/unit/test_start.py` (one program name, different work in different containers) |
 | in service, after the daemon was replaced: a server on its four cards waited 70 s for its own `rocminfo`; the helper was then known as "used 4 cards" | the new daemon had no card order of the running job and took the helper's runtime start for a new job; the job's cards were written down under whatever order it had at the end | `s12_start` part D (`RH`), `tests/unit/test_start.py` (a job that is on its cards already) |
 | ... and a one-card job waited 2 min 29 s for an empty card meanwhile | while a job holding cards waited for more, no job holding nothing was started - also on cards that job could never use | `tests/unit/test_policy.py` (a job that holds some of its cards and waits for the rest) |
+| (found by reading, the morning a machine with a reserved card went into service; no job had hit it yet) a job that touched its eighth card - an 8-card job, `HIP_VISIBLE_DEVICES=4,5,6,7`, `cuda:7` - waits for the reserved card for ever, keeping the cards it has | the reserved card is only never handed out; every container still sees it. Hiding it in the view (EPERM) was tried: every program then failed to find any card (15) | none yet: `s04_cards` part I checks that the card is never handed out; the tasks are told to use the cards from 0 |
+| in service: a CI command held three cards for ten minutes waiting for a fourth, twice; a test runner did the same with the card order of its first test | the job's card order lived as long as any of its processes that had started a GPU runtime - the runner itself - so every later test went back to the cards of the first one and never waited at its start | `s12_start` part G, `tests/unit/test_start.py` (a command that works in pieces) |
 | the viewer's memory grew by about 8 MB an hour | names from the driver's process list were never dropped: the kernel keeps them cached and does not ask us to forget them | `tests/unit/test_viewfs.py` (`purge_gone`), `s09_soak` footprint; `HOTDESK_TRACEMALLOC=1` + the viewer's `sizes` command show where memory goes |
 
 ## Pitfalls when testing

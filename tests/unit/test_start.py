@@ -44,7 +44,10 @@ def daemon(n=8, wait=60.0, age=0.0):
     d.kinds_dirty, d.t_starts, d.t_start_valid, d.t_kinds, d.t_viewer = False, 0.0, 0.0, 0.0, time.monotonic()
     d.kinds_path = os.path.join(tempfile.mkdtemp(prefix="hd_kinds_"), "kinds.json")
     d.view = types.SimpleNamespace(sock=object(), peer_gone=lambda: False)
-    d.recog = types.SimpleNamespace(r=types.SimpleNamespace(tgid=lambda tid: tid))
+    d.parents = {}                                       # process -> its parent, for the few tests that need one
+    d.count_ok = {}
+    d.recog = types.SimpleNamespace(r=types.SimpleNamespace(
+        tgid=lambda tid: tid, read=lambda pid: types.SimpleNamespace(ppid=d.parents[pid]) if pid in d.parents else None))
     d.by_pid, d.looks, d.log, d.went, d.hidden, d.aborts, d.rt_pids, d.last_est = {}, {}, [], [], {}, {}, {}, None
     d.job_of = lambda pid: d.by_pid.get(pid)
     d._watch = lambda pid: None
@@ -81,6 +84,7 @@ def start(d, pid, program="python3 /x/test.py", procs=1, container="c1", own=Non
     d.looks.setdefault(key, procs - 1)
     serial[0] += 1
     call = types.SimpleNamespace(tid=pid, id=serial[0])
+    d.next_phase(call)                                   # (as the daemon does: is this the start of something new?)
     held = d.hold_start(7, call)
     if not held:
         d.show_cards(call)
@@ -347,8 +351,175 @@ check("a reserved card: seven cards to give, it is not free for anybody and come
 occupy(d, "busy", range(7))
 h, _ = start(d, 10)
 check("with the other seven busy a job waits although the reserved card is empty", h and events(d, "start_wait")[-1]["free"] == 0)
+w = events(d, "start_wait")[-1]
+check("the event log says what the number of cards was guessed from: how, the processes counted, the command line",
+      w.get("how") in ("counted processes", "remembered", "as its program last time") and w.get("procs") == 1 and "--run" in (w.get("sig") or ""), str(w))
 big, _ = start(d, 20, "python3 /x/test.py", procs=8)
 check("a job of eight processes is not kept at its start for eight cards that will never be free together", not big)
+
+# ---- a command that works in pieces: once it has left its cards, its next runtime start is a new start ----------
+def used_and_left(d, pids, cards_of_job):
+    """The processes took the job's cards, computed, and are gone; what the daemon has on its books afterwards."""
+    job = d.by_pid[pids[0]]
+    o = d.orders[job.key]
+    for i, pid in zip(o["order"], pids):
+        assert d.policy.request(job.key, pid, 100 + i, time.monotonic(), expect=len(pids)), i
+        o["took"] = o.get("took", set()) | {pid}
+    o["used"] = True
+    for i, pid in zip(o["order"], pids):
+        d.policy.leave(job.key, pid, 100 + i, time.monotonic())
+        d.policy.hold.discard(100 + i)
+        o["pids"].discard(pid)                            # (runtime_gone: the process has exited)
+    d.demand[(job.container[:12], job.sig)] = cards_of_job    # (what the daemon writes down when a job has left its last card)
+    d.count_ok[(job.container[:12], job.sig)] = o.get("n") == cards_of_job
+    h = d.cmds.setdefault(d.names_of(job)["cmd"], [])
+    h.append(cards_of_job)
+    if not o["pids"]:                                     # (runtime_gone: no process of the job has a runtime open any more)
+        del d.orders[job.key]
+
+
+CI = "bash /x/run_ci.sh"
+d = daemon()
+d.view.call = lambda msg: {}
+h0, _ = start(d, 100, CI, own="python3 -m pytest")       # the test runner itself asks about the cards once, and stays
+first = [start(d, pid, CI, procs=4, own="worker")[0] for pid in (101, 102, 103, 104)]
+o1 = d.orders[("c1", "s", 100)]
+check("a command starts its first test on an empty machine: nobody waits", not h0 and not any(first) and o1["order"][:4] == [0, 1, 2, 3])
+used_and_left(d, [101, 102, 103, 104], 4)
+check("the test is over: the runner is still there, and so is the card order", ("c1", "s", 100) in d.orders and d.orders[("c1", "s", 100)]["pids"] == {100})
+occupy(d, "others", [1, 2, 4, 5, 6, 7])                   # meanwhile other jobs took two of its four cards, and four more
+d.parents.update({105: 100, 106: 100, 107: 100, 108: 100})
+h5, c5 = start(d, 105, CI, procs=4, own="worker")         # its second test begins
+ph = events(d, "phase")
+check("the command's second test is a new start: its old card order is dropped (in service a CI command went back to the four "
+      "cards of its first test, took the three that were free and waited ten minutes for the fourth)",
+      len(ph) == 1 and ph[0]["used"], str(ph))
+w = events(d, "start_wait")[-1]
+check("... it is expected to take what its last test took, and waits at its start for four free cards - holding nothing",
+      h5 and w["needs"] == 4 and w["free"] == 2 and w["how"] == "remembered" and ("c1", "s", 100) not in d.policy.jobs, str(w))
+for pid in (106, 107, 108):
+    start(d, pid, CI, procs=4, own="worker")
+leave(d, "others", [4, 5])
+poll(d)
+o2 = d.orders.get(("c1", "s", 100))
+check("... and is let go when four cards are free: it is shown those four, not the cards of its first test",
+      o2 is not None and o2 is not o1 and sorted(o2["order"][:4]) == [0, 3, 4, 5] and sorted(d.went) == [105, 106, 107, 108], str(o2 and o2["order"]))
+
+# a command whose tests differ in size. Counting its processes was right last time, so the count is believed again:
+KEY = ("c1", "s", 100)
+d = daemon()
+d.view.call = lambda msg: {}
+start(d, 100, CI, own="python3 -m pytest")
+start(d, 101, CI, own="worker")
+used_and_left(d, [101], 1)                                # its first test: one process, one card
+d.parents.update({pid: 100 for pid in range(102, 110)})
+occupy(d, "others", [0, 1, 2, 3, 4, 5])
+d.looks[KEY] = 3                                          # its second test has four workers, and they are up
+h2, _ = start(d, 102, CI, own="worker")
+w = events(d, "start_wait")[-1]
+check("a test of four workers after a test of one: it waits for four free cards, not for the one of last time",
+      h2 and w["needs"] == 4 and w["free"] == 2 and w["how"] == "counted processes", str(w))
+for pid in (103, 104, 105):
+    start(d, pid, CI, own="worker")
+leave(d, "others", [4, 5])
+poll(d)
+check("... and the four go together when four are free", sorted(d.went) == [102, 103, 104, 105] and d.orders[KEY]["k"] == 4 and d.orders[KEY]["n"] == 4)
+used_and_left(d, [102, 103, 104, 105], 4)
+check("when the workers of a test are gone, nothing of the command has a runtime open: its card order is gone with them", KEY not in d.orders)
+
+# ... fewer processes than cards last time, where the count was right: the old number is only a guess
+d = daemon()
+d.view.call = lambda msg: {}
+d.parents.update({pid: 100 for pid in range(101, 110)})
+start(d, 100, CI, own="python3 -m pytest")
+d.looks[KEY] = 3
+[start(d, pid, CI, own="worker") for pid in (101, 102, 103, 104)]
+used_and_left(d, [101, 102, 103, 104], 4)
+occupy(d, "others", range(8))                             # nothing free
+d.looks[KEY] = 1                                          # two processes this time
+h5, _ = start(d, 105, CI, own="worker")
+w = events(d, "start_wait")[-1]
+check("two processes after a four-card test, no card free: it waits for the four of last time at first - as a guess",
+      h5 and w["needs"] == 4 and w["how"] == "remembered (it varies)", str(w))
+start(d, 106, CI, own="worker")
+leave(d, "others", [0, 1])
+poll(d, later=30.0)
+check("... two cards are free, four are not: still waiting after half a minute", not d.went)
+poll(d, later=61.0)
+g = events(d, "start_go")
+check("... and after start_wait_s it goes for what can be seen: its two processes, two cards", sorted(d.went) == [105, 106] and g and g[-1]["needs"] == 2, str(g[-1:]))
+
+# ... a pool: eight processes of which four use a card. Counting was wrong last time: the memory stands
+d = daemon()
+d.view.call = lambda msg: {}
+d.parents.update({pid: 100 for pid in range(101, 120)})
+start(d, 100, CI, own="python3 -m pytest")
+d.looks[KEY] = 7
+[start(d, pid, CI, own="worker") for pid in (101, 102, 103, 104)]
+used_and_left(d, [101, 102, 103, 104], 4)
+occupy(d, "others", [0, 1, 2, 3])
+h, _ = start(d, 105, CI, own="worker")
+check("a pool of eight processes, four of which used a card: its next test is expected to take four again, not eight (in service such "
+      "a test waited 21 minutes for eight free cards)", not h and d.orders[KEY]["k"] == 4 and events(d, "order")[-1]["how"] == "remembered", str(events(d, "order")[-1:]))
+
+# the ranks of one test belong together: a process still on its way to its card keeps the order alive ...
+d = daemon()
+d.view.call = lambda msg: {}
+start(d, 201, "python3 /x/two.py", procs=2)
+start(d, 202, "python3 /x/two.py", procs=2)
+o = d.orders[("c1", "s", 200)]
+used_and_left(d, [201], 2)                                # rank 0 was quick; rank 1 (202) is still loading
+o["pids"].add(202)
+d.parents[203] = 1
+start(d, 203, "python3 /x/two.py", procs=2)
+check("a process of the job is still on its way to its card (it started its runtime under this order): a further one sees the same cards",
+      not events(d, "phase") and d.orders[("c1", "s", 200)] is o)
+# ... unless the one that has not come is the starting process's own ancestor (a test runner that only asked)
+d = daemon()
+d.view.call = lambda msg: {}
+start(d, 300, "python3 -m pytest")
+start(d, 301, "python3 -m pytest", own="worker")
+used_and_left(d, [301], 1)
+d.parents[302] = 300
+start(d, 302, "python3 -m pytest", own="worker")
+check("the process that has not come for a card is the ancestor of the one that starts now: a new start", len(events(d, "phase")) == 1)
+
+# an order nobody ever used a card under: over only when it is old (promise_s), as before for the cards it promised
+d = daemon()
+d.view.call = lambda msg: {}
+start(d, 400, "python3 /x/slow.py")
+o = d.orders[("c1", "s", 400)]
+start(d, 401, "python3 /x/slow.py")
+check("the first process has not come for its card yet: the second one joins it", not events(d, "phase") and d.orders[("c1", "s", 400)] is o)
+o["t"] -= d.cfg.promise_s + 1
+start(d, 402, "python3 /x/slow.py")
+check("... a minute later (promise_s) the order is stale: a process that starts then is shown the cards that are free now",
+      len(events(d, "phase")) == 1 and not events(d, "phase")[0]["used"] and d.orders[("c1", "s", 400)] is not o)
+
+# a job that is on a card is never taken for a new start
+d = daemon()
+d.view.call = lambda msg: {}
+start(d, 500, "python3 /x/long.py")
+take(d, 500, 1)
+d.orders[("c1", "s", 500)]["used"] = True
+start(d, 501, "python3 /x/long.py")
+check("a job on a card: its further processes belong to the same work", not events(d, "phase"))
+
+# an order whose work is over promises its cards to nobody
+d = daemon()
+d.view.call = lambda msg: {}
+start(d, 600, "python3 -m pytest")
+start(d, 601, "python3 -m pytest", own="worker")
+used_and_left(d, [601], 1)                                # the runner (600) lives on; its test used card 0 and left it
+occupy(d, "busy", [1, 2, 3, 4, 5, 6])
+o = d.orders[("c1", "s", 600)]
+o["t"] -= 30.0                                            # (half a minute on: the card is no longer kept for the command, see kept)
+o["t_pid"] = {600: time.monotonic() - 30.0}
+check("while the runner may itself be on its way to a card (it started its runtime half a minute ago), the card stays promised to the command",
+      d.pick_order(("c2", "s", 1))[:2] == [7, 0], str(d.pick_order(("c2", "s", 1))))
+o["t_pid"] = {600: time.monotonic() - d.cfg.promise_s - 1}
+check("... later the cards of the finished test are not kept out of other jobs' way any more (before: for promise_s after the order was made)",
+      d.pick_order(("c2", "s", 1))[:2] == [0, 7], str(d.pick_order(("c2", "s", 1))))
 
 # ---- what happened in service on 2026-12-20, as it would go now ---------------------------------------------
 d = daemon()

@@ -65,15 +65,23 @@ def program(label):
     return kind_of(argv) if argv else "?"
 
 
+COUNTS = [False]                                         # does the log say how many processes were counted at each runtime start?
+
+
+class _Forgets(dict):
+    def __setitem__(self, k, v):
+        pass
+
+
 def episodes(path, since=None, until=None, groups=None):
     """Every runtime start in the log: {"t", "label", "k" (0: it never came for a card), "lead", "hold",
     "expects", "wait_real", "t_end", "container", "group"}."""
     groups = groups or {}
     by, order = {}, []
     came = {}                                             # job -> when it came to its runtime start and was kept waiting there
-    def new(k, t, expects=0, how="", t_shown=None):
+    def new(k, t, expects=0, how="", t_shown=None, procs=None):
         ep = {"job": k, "t": t, "t_shown": t if t_shown is None else t_shown, "expects": expects, "how": how, "taken": {}, "parked": {},
-              "left": {}, "freed": {}, "t_done": None, "label": ""}
+              "left": {}, "freed": {}, "t_done": None, "label": "", "procs": procs}
         by.setdefault(k, []).append(ep)
         order.append(ep)
         return ep
@@ -96,7 +104,7 @@ def episodes(path, since=None, until=None, groups=None):
         if ev == "start_go":
             continue
         if ev == "order":
-            new(k, came.pop(k, e["t"]), e.get("expects_cards") or 1, e.get("how") or "", e["t"])
+            new(k, came.pop(k, e["t"]), e.get("expects_cards") or 1, e.get("how") or "", e["t"], e.get("procs"))
             continue
         ep = by[k][-1] if k in by else new(k, e["t"])     # at the door without an order on record (adopted after a restart)
         c = e.get("card_index")
@@ -115,7 +123,7 @@ def episodes(path, since=None, until=None, groups=None):
     out = []
     for ep in order:
         cid = ep["job"].split(":")[0]
-        base = {"t": ep["t"], "container": cid, "group": groups.get(cid, cid), "expects": ep["expects"] or 1}
+        base = {"t": ep["t"], "container": cid, "group": groups.get(cid, cid), "expects": ep["expects"] or 1, "procs": ep.get("procs")}
         if not ep["taken"] and not ep["parked"]:
             out.append({**base, "k": 0, "label": "", "lead": 0.0, "hold": 0.0, "wait_real": 0.0, "t_end": ep["t"] + ASK_LIFE, "gave_up": False})
             continue
@@ -184,6 +192,7 @@ def simulate(strs, wait=60.0, age=0.0, ask="known", head=True, keep=None, promis
     d.viewed, d.rt_pids, d.cards_dirty, d.last_est, d.lay, d.unlay, d.reading = set(), {}, False, None, {}, {}, {}
     d.recog = types.SimpleNamespace(r=types.SimpleNamespace(tgid=lambda tid: tid))
     d.by_pid, d.looks, d.stats, d.let_go, d.hidden, d.aborts = {}, {}, {"errors": 0}, {}, {}, {}
+    d.count_ok = {} if COUNTS[0] else _Forgets()          # "counting was right last time": only from logs that recorded a count
     d.job_of = lambda pid: d.by_pid.get(pid)
     d._watch = lambda pid: -1
     d.lookalikes = lambda key, pid, waiting_only=True: d.looks.get(key, 0)
@@ -232,7 +241,7 @@ def simulate(strs, wait=60.0, age=0.0, ask="known", head=True, keep=None, promis
         d.by_pid[pid] = types.SimpleNamespace(key=key, container=cid, sig=sig, kind=kind, label=x["label"])
         d.jobinfo[key] = {"label": x["label"], "sig": sig, "container": cid, "agent": cid, "by": "", "program": kind}
         d.jobagent[key] = cid
-        d.looks[key] = max(0, x["expects"] - 1)
+        d.looks[key] = max(0, (x.get("procs") or x["expects"]) - 1)   # the processes counted then (logs since 2026-12-22); before: what was expected
         e = state[pid] = by_key[key] = {"x": x, "si": si, "i": i, "pid": pid, "key": key, "t_arrive": now, "t_go": None, "t_gate": None,
                                         "t_run": None, "held": {}, "want": [], "seen": d.known_as(d.by_pid[pid]),
                                         "expected": d.expected_cards(d.by_pid[pid], pid)[0], "kind": kind}
@@ -361,6 +370,7 @@ if __name__ == "__main__":
     for v in VARIANTS.values():
         v["promise"] = a.promise_s
     eps = episodes(a.events, a.since, a.until, groups)
+    COUNTS[0] = any(x.get("procs") for x in eps)
     real = [x for x in eps if x["k"]]
     lead_h, hold_h = sum(x["lead"] * x["k"] for x in real) / 3600, sum(x["hold"] * x["k"] for x in real) / 3600
     fact = {"jobs": len(real), "asks": len(eps) - len(real), "from": fmt(min(x["t"] for x in eps)), "to": fmt(max(x["t_end"] for x in real)),

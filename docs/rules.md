@@ -11,8 +11,18 @@ would use a card together); register its name with the daemon: `--harness 'my_wo
 **Cards.** When a job first initialises the GPU runtime, HotDesk fixes the order in which it
 sees the cards: free ones first, then cards free in a moment, then cards in use (the one
 expected to be free first comes first). The cards are chosen at that moment and not changed
-later. Card numbers inside a job therefore differ from physical numbers (`rocm-smi` shows
-physical numbers). `--no-spread` turns this off.
+while that work lasts. Card numbers inside a job therefore differ from physical numbers
+(`rocm-smi` shows physical numbers). `--no-spread` turns this off.
+
+A command that works in pieces - a CI script, a test runner that runs one test after another -
+gets its cards anew for each piece. Once a job has used its cards and left them all, the next
+process of it that initialises a GPU runtime is a new start: how many cards it needs is guessed
+again, it waits while too few are free, and it is shown the cards that are free then. (Before,
+such a command kept the cards of its first test for as long as it lived, also when its own
+process kept a GPU runtime open: a later test went back to the same cards, took those that
+were free and waited for the others with cards in its hands.) Processes that belong to one
+piece of work still see the same cards: while one of them has started its runtime and not yet
+come for its card, another one joins it.
 
 **Not enough free cards.** Because the choice cannot be changed, a job is not shown the cards
 while fewer are free than it needs. That one call - the start of its GPU runtime - waits; the
@@ -40,7 +50,12 @@ before the older one's cards are free anyway, or if there will be enough cards f
   process of the job that runs the same program; for a single process, what its program used
   the last time it used cards - in this container if it was seen here, otherwise anywhere (a
   launcher is one process when it starts its runtime and four when its workers are up; the same
-  launcher starts two workers in one container and four in the next).
+  launcher starts two workers in one container and four in the next). A command whose pieces
+  differ (a test runner with a one-card test and a four-card test): if counting its processes
+  gave the right number last time, the count is believed again - more processes than cards last
+  time: that many; fewer: the old number, but only as a guess that is not waited for longer than
+  `--start-wait-s`. Where counting was wrong last time (a pool of eight processes of which four
+  use a card; one process on four cards) what the command used last time stands.
 - *From being let go to the first card.* The program is loading. The cards it was let go for
   are kept for it: other waiting jobs do not count them as free, and a job that comes to the
   gate for one of them waits. For a program known to use cards they are kept for twice the time

@@ -139,6 +139,7 @@ class Daemon:
         self.orders: dict = {}                        # job key -> {"order", "k", "pids", "t"}
         self.rt_pids: dict = {}                       # process that started the runtime -> its job
         self.demand: dict = {}                        # (container, command line) -> cards that job used last time
+        self.count_ok: dict = {}                      # (container, command line) -> counting its processes gave that number
         self.usual: dict = {}                         # (container, command line) -> seconds that job kept a card last time
         self.took: dict = {}                          # (job, card) -> when it got the card
         self.recent: list = []                        # how long the last jobs kept their cards (for jobs not seen before)
@@ -224,6 +225,11 @@ class Daemon:
                 o = self.orders.get(kw["job"]) or {}    # (the program that started the runtime, if we still know)
                 if not o.get("used") or o.get("late"):  # an order made when the job was on its cards already (after a restart
                     o = {}                              # of this daemon, by a helper in mid-run): the cards are not its doing
+                if o.get("n"):                          # did counting its processes give the number of cards it took?
+                    self.count_ok[(info["container"], info["sig"])] = o["n"] == kw["cards_used"]
+                    if len(self.count_ok) > 4000:
+                        for k in list(self.count_ok)[:1000]:
+                            del self.count_ok[k]
                 nm = o.get("names") or {"program": info.get("program", ""), "here": f'{info["container"]}| {info.get("program", "")}'}
                 self.aborts.pop(nm["program"], None)
                 self.note_kind([nm["here"], nm["program"], nm.get("starter"), nm.get("kind")], kw["cards_used"], o.get("lead"),
@@ -434,6 +440,7 @@ class Daemon:
             return                                      # the caller has gone meanwhile (or was interrupted and asked again)
         if not waited:
             try:
+                self.next_phase(n)                      # a job that has left its cards and comes again starts anew
                 if self.hold_start(fd, n):
                     return                              # it waits for enough free cards; start_poll lets it go
             except Exception as e:                      # our bug must not hang a program
@@ -576,8 +583,9 @@ class Daemon:
             if k2 == key:
                 continue
             j = self.policy.jobs.get(k2)
-            if j is None and now - o["t"] > self.cfg.promise_s:
-                continue                                # asked which cards exist long ago and never came for one
+            if j is None and (now - o["t"] > self.cfg.promise_s or (o.get("used") and not self.yet_to_come(o, now))):
+                continue                                # asked which cards exist long ago and never came for one - or has used
+                                                        # its cards and left them (if it comes again it starts anew, see phase_over)
             held = {self.index_of[g] for g in j.cards} if j is not None else set()
             u = self.usual_of(k2)
             at_gate = {self.index_of.get(r.card) for r in getattr(j, "parked", {}).values()} if j is not None else set()
@@ -606,10 +614,18 @@ class Daemon:
         processes are taken as they are: the program's history does not overrule them in either
         direction (a launcher that started four workers every time starts three today; tried on real
         cards, "it took more every time" made that job wait for a fourth card it never used)."""
+        n = self.counted = max(1, self.lookalikes(job.key, pid, waiting_only=False) + 1)   # (also written to the event log)
         k = self.demand.get((job.container[:12], job.sig))
         if k:
-            return k, "remembered"
-        n = max(1, self.lookalikes(job.key, pid, waiting_only=False) + 1)
+            # A command that works in pieces - one test after another - may need another number each time. If counting
+            # its processes gave the right number last time, the count is believed again where it differs: more
+            # processes than cards last time - that many (a test of four workers after a test of one); fewer - the old
+            # number only as a guess (a one-card test after a four-card one must not wait for four). Where counting was
+            # wrong (a pool of eight processes, four of which use a card; one process on four cards) the memory stands.
+            if self.count_ok.get((job.container[:12], job.sig)) and n != k:
+                return (n, "counted processes") if n > k else (k, "remembered (it varies)")
+            seen = {x for x in self.cmds.get(self.names_of(job)["cmd"], ()) if x}
+            return k, "remembered" if len(seen) <= 1 else "remembered (it varies)"
         nm = self.names_of(job)
         for name in (nm["here"], nm["program"], nm["kind"]):
             used = [x for x in self.kinds.get(name, ()) if x]
@@ -772,6 +788,58 @@ class Daemon:
         u = self.usual_of(key)
         return (self.typical() if u is None else u) <= t or m - k >= s["k"]
 
+    def ancestors(self, pid: int) -> set:
+        """The processes above this one (its parent, the parent's parent ...), as far as they can be read."""
+        out, p = set(), self.recog.r.read(pid)
+        while p is not None and p.ppid > 1 and p.ppid not in out and len(out) < 64:
+            out.add(p.ppid)
+            p = self.recog.r.read(p.ppid)
+        return out
+
+    def yet_to_come(self, o: dict, now: float) -> list:
+        """Processes that started a GPU runtime under this card order, not longer than promise_s ago, and have not come
+        for a card: they may be loading, on their way to the cards the order shows them."""
+        t_pid, took = o.get("t_pid", {}), o.get("took", ())
+        return [p for p in o["pids"] if p not in took and now - t_pid.get(p, o["t"]) <= self.cfg.promise_s]
+
+    def phase_over(self, job, pid: int, o: dict, now: float) -> bool:
+        """Is the work this job did under its card order finished, so that the process that starts a GPU runtime now
+        begins something new? A command that runs several tests one after another (a CI script, a test runner whose
+        own process keeps a GPU runtime open) kept the order of its first test for as long as it lived: every later
+        test went back to the same cards, and when another job had taken one of them meanwhile it took the others and
+        waited for that one - holding cards nobody could use (in service: three cards for ten minutes). So: once a job
+        has used its cards and left them all, its next runtime start is a new start - how many cards it needs is
+        guessed again, it waits at its start while too few are free, and it is shown the cards that are free then.
+        Not over while one of its processes that started a runtime under this order has yet to come for its card
+        (the ranks of one test belong together) - unless that process is an ancestor of the one that starts now (the
+        test runner itself: it asked about the cards once and is not on its way to one). An order that was never
+        used is over when it is older than promise_s (as for the cards it promised, see pick_order)."""
+        on = self.policy.jobs.get(job.key)
+        if on is not None and (on.cards or on.parked):
+            return False                                # on a card, or at the gate for one
+        if not (o.get("used") or o.get("late")):
+            return now - o["t"] > self.cfg.promise_s
+        young = [p for p in self.yet_to_come(o, now) if p != pid]
+        if young:
+            above = self.ancestors(pid)
+            if any(p not in above for p in young):
+                return False
+        return True
+
+    def next_phase(self, n: seccomp.Notif) -> None:
+        """At a runtime start: forget the job's card order if its work under that order is over (phase_over)."""
+        if not self.cfg.spread or not self.orders:
+            return
+        pid = self.recog.r.tgid(n.tid)
+        job = self.job_of(pid)
+        o = self.orders.get(job.key) if job is not None else None
+        if o is None or pid in o["pids"]:
+            return                                      # (a process asks again: it keeps what it was shown)
+        now = time.monotonic()
+        if self.phase_over(job, pid, o, now):
+            del self.orders[job.key]
+            self.event("phase", job=job.key, after_s=round(now - o["t"], 1), used=bool(o.get("used") or o.get("late")))
+
     def hold_start(self, fd: int, n: seccomp.Notif) -> bool:
         """Should this runtime start wait? Once a runtime has read the card list its job cannot change
         cards: put behind a busy card, it waits for exactly that card however long the occupant takes,
@@ -817,7 +885,8 @@ class Daemon:
                             # a number taken from a program that does not always use as many: not for longer than this
                             "guess": now + self.cfg.start_wait_s if how.endswith("(it varies)") else None})
         self.event("start_wait", job=job.key, needs=k, free=free, program=self.names_of(job)["program"], seen=what,
-                   behind=[head[0]["key"]] if head is not None else None, agent=self.jobagent.get(job.key), label=job.label[:160])
+                   behind=[head[0]["key"]] if head is not None else None, agent=self.jobagent.get(job.key), label=job.label[:160],
+                   how=how, procs=self.counted, sig=job.sig[:200])
         self._watch(pid)
         return True
 
@@ -905,10 +974,13 @@ class Daemon:
                 k = max(k, len(held))                   # does from here on is not written down as this starter's doing ("late")
             o = self.orders[job.key] = {"order": order, "k": k, "pids": set(), "t": time.monotonic(),
                                         "program": nm["program"], "cmd": nm["cmd"], "names": nm, "used": False, "seen": what,
-                                        "keep": self.keep_for(job, what) if keeps and not held else 0.0, "late": bool(held)}
+                                        "keep": self.keep_for(job, what) if keeps and not held else 0.0, "late": bool(held),
+                                        "n": self.counted}
             more = {"all_busy_free_in_s": self.last_est} if self.last_est is not None else {}
             self.event("order", job=job.key, order=o["order"], expects_cards=k, how=how, program=nm["program"], seen=what,
-                       keeps_s=round(o["keep"]), **more)
+                       keeps_s=round(o["keep"]), procs=self.counted, sig=job.sig[:200], **more)
+        else:                                           # a further process of the job: its workers are counted when they come
+            o["n"] = max(o.get("n") or 0, self.lookalikes(job.key, pid, waiting_only=False) + 1)   # (see expected_cards: count_ok)
         return o
 
     def on_runtime_start(self, tid: int) -> None:
@@ -928,6 +1000,7 @@ class Daemon:
             return
         self.viewed.add(job.container)
         o["pids"].add(pid)
+        o.setdefault("t_pid", {})[pid] = time.monotonic()
         self.rt_pids[pid] = job.key
         self.cards_dirty = True
         self._watch(pid)
@@ -1068,6 +1141,9 @@ class Daemon:
             if lent:                                    # for the record: whose idle card this job is using
                 self.event("borrow", job=key, card=card, of=[self._name(k) for k in lent])
         m.cards.setdefault(card, {"since": now, "seen": False})
+        o = self.orders.get(key)
+        if o is not None:
+            o.setdefault("took", set()).add(pid)        # (see phase_over)
         j = self.policy.jobs.get(key)
         if j is not None:
             self.job_max[key] = max(self.job_max.get(key, 0), len(j.cards))
