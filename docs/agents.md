@@ -169,10 +169,12 @@ docker exec my-agent timeout -k 20 900 bash -c '
   go when four cards are free; it holds nothing while it waits (a program HotDesk has not seen
   before waits a minute at most). One sleeper that takes four cards looks like a one-card job
   the first time.
-- The sleepers do no work on the card, but each must really be on it: a one-element tensor is
-  enough (with PyTorch: two queues, and 150 to 500 MB of card memory for the runtime's context,
-  depending on the PyTorch and ROCm version). A process that only initialises the GPU runtime has
-  no queue on the card and does not hold it.
+- The sleepers do no work on the card, but each must really be on it. Two things count: a queue
+  on the card - a one-element tensor that is filled or copied makes one; on MI300X a process with
+  queues was measured at about 500 MB of card memory in two images and at about 150 MB in a
+  third - or more than 64 MB of card memory (`--vram-budget-mb`), which is cheaper:
+  `torch.empty(18 << 20, dtype=torch.float32, device=...)` is 72 MB and no queue. A process that
+  only initialises the GPU runtime, or allocates less than that, does not hold the card.
 - Give the block a time limit, and do not let it sit for 10 minutes without a run: a card of a
   job that does nothing for that long, holds little memory and is wanted by somebody else is
   lent.
@@ -191,7 +193,8 @@ docker exec my-agent bash /tmp/hd_ticket.sh 4 -- timeout -k 20 4500 bash block.s
 ```
 
 It starts four sleepers (`hd_sleep.py`, which lies next to it - under the same path in every
-container, for example `/tmp`), waits until each is on its card, and then runs the command, which
+container, for example `/tmp`; each keeps 72 MB of card memory and no queue), waits until each is
+on its card, and then runs the command, which
 finds cards 0..3 its own. When the command ends, however it ends, the sleepers go and the cards
 are free. What it adds to the block written by hand:
 
