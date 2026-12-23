@@ -49,7 +49,7 @@ Python、HIP C++、汇编 kernel、直接加载的二进制都一样管；查卡
 #### 方式一：作为一个容器（服务器上什么都不装）
 
 ```bash
-git clone https://github.com/amd-tianlwan/HotDesk.git && cd HotDesk
+git clone https://github.com/amd-Wang-TianLe/HotDesk.git && cd HotDesk
 bash deploy/hotdesk-container.sh
 ```
 
@@ -73,7 +73,7 @@ docker run -d --name hotdesk --restart unless-stopped \
 #### 方式二：直接在服务器上运行
 
 ```bash
-git clone https://github.com/amd-tianlwan/HotDesk.git && cd HotDesk
+git clone https://github.com/amd-Wang-TianLe/HotDesk.git && cd HotDesk
 sudo bin/hotdesk up
 ```
 

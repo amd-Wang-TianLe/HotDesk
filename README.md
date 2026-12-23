@@ -52,7 +52,7 @@ Three steps: start HotDesk → start your containers with one extra option → l
 #### Way one: as a container (nothing is installed on the server)
 
 ```bash
-git clone https://github.com/amd-tianlwan/HotDesk.git && cd HotDesk
+git clone https://github.com/amd-Wang-TianLe/HotDesk.git && cd HotDesk
 bash deploy/hotdesk-container.sh
 ```
 
@@ -77,7 +77,7 @@ docker run -d --name hotdesk --restart unless-stopped \
 #### Way two: directly on the server
 
 ```bash
-git clone https://github.com/amd-tianlwan/HotDesk.git && cd HotDesk
+git clone https://github.com/amd-Wang-TianLe/HotDesk.git && cd HotDesk
 sudo bin/hotdesk up
 ```
 
