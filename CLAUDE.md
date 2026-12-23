@@ -37,7 +37,8 @@ tests/gpu/        scenarios on real cards (s00 ... s12), lib.py = the bench, run
 tests/progs/      five test programs doing the same work (Python, Python-then-compile, HIP, assembly, prebuilt binary);
                   build.sh and the Python one take the compile target from the machine's cards (gfx942, gfx950 ...)
 tests/probes/     q_all.py (asks about the cards in five ways), inspect_proc.py, early probes;
-                  view_relay_race.py / view_kill_hang.py: bursts of jobs while the viewer is killed or ended
+                  view_relay_race.py / view_kill_hang.py: bursts of jobs while the viewer is killed or ended;
+                  count_mp.py: what the count of a command's processes makes of Python's multiprocessing (no card needed)
 tests/fake/       stand-ins that spawn commands the way Claude Code / Codex / Gemini CLI do
 tools/            referee.py (independent check from driver records), observe.py (log-only gate), make_diagram.py,
                   replay_log.py (a real event log through the daemon's own start rules, on a simulated clock);
@@ -202,6 +203,15 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
       a fourth card it never used (`s12_start` part D). Both errors happen in service - a pool of eight workers
       of which four use a card; workers started one after another - and the first is the dearer one: the job
       waits for cards it will never take.
+    - What counts as "a process of the same program" is the program file and the first two words of the command
+      line (`lookalikes`), and that takes Python's `multiprocessing` for one or two cards too many whatever the
+      start method: the resource tracker and the fork server begin with the workers' words (`python -c`), and with
+      `fork` the parent does (`tests/probes/count_mp.py`: four workers are counted as 5, 5 and 6, one as 2, 2 and 3).
+      In 38 hours of service the count was the number of cards used for 661 of 734 jobs, one too high for 22 (each
+      counted as two and used one card; two of them were started by a `python -c` child) and too low for 51.
+      Left as it is for now: with the helpers taken out of the count a lone worker falls under "as its program last
+      time", which may be more cards, not fewer. The tasks are told to put such commands into a ticket, where
+      nothing is counted (docs/agents.md).
     `tools/replay_log.py` feeds a real event log through these very functions on a simulated clock: the way to
     judge a change of the rule before it meets real cards (which card a job gets depends on who came a second
     earlier: it replays several times with jittered pauses; give it `--groups` or it is far too pessimistic).

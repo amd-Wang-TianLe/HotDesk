@@ -216,10 +216,21 @@ which it would wait for with its N cards in hand); a ticket that is killed outri
 its sleepers with it but nobody stops the command - stop a ticket with TERM; and what starts the
 ticket should not have touched the GPU itself.
 
-A command of one card with one process on it needs no ticket. One whose process forks a child
-that touches the GPU too (a test that runs one case in a subprocess) does: HotDesk counts two
-processes of the same program and waits for two free cards before it lets the command start -
-it then takes one. `hd_ticket.sh 1 -- command` makes the count one.
+A command of one card with one process on it needs no ticket. A command that starts further
+processes of its own does - for one card too. Outside a ticket HotDesk takes the number of cards
+from the processes it finds under the command at the moment the first of them starts its GPU
+runtime: one card for each that has the same program file and the same first two words of the
+command line. The number comes out too high when some of them never touch a card. Python's
+`multiprocessing` with four workers that use one card each is taken for a job of 5 cards with the
+start method `spawn` (Python starts a resource tracker next to the workers, and all five begin
+with `python -c`), of 5 with `fork` (the parent has its workers' command line) and of 6 with
+`forkserver`; a single `spawn` worker is taken for 2, and so is a test that runs one case in a
+forked child. Such a command waits at its start until that many cards are free and then takes
+the cards it uses (when the same command line runs a second time in the same container, what it
+used the first time is taken instead). In a ticket nothing is counted - the job is on its cards
+before the command starts: put every multi-card command into one, and use
+`hd_ticket.sh 1 -- command` for a one-card command that starts processes of its own.
+`python3 tests/probes/count_mp.py 4 spawn` shows the count on any machine; it needs no card.
 
 Measured on an 8 x MI300X machine (seven cards to give, all of them in use): a ticket for four
 cards, started in a container where it had never run, waited 82 s at its start holding nothing -
