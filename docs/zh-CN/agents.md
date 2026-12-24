@@ -164,9 +164,13 @@ docker exec my-agent bash /tmp/hd_ticket.sh 4 -- timeout -k 20 4500 bash block.s
 
 在宿主机上（agent 看不到这些）：
 
-- `hotdesk status`：谁在哪张卡上、多久了，谁排在谁后面。
+- `hotdesk status`：谁在哪张卡上、多久了，谁排在谁后面。任务是按容器号的前 12 位列的（`docker inspect --format '{{.Id}}' <容器名>`），
+  不是按容器名。只有以卡号开头的行是卡：`waiting:` 下面的行和以 `note:` 开头的行不是。
 - `hotdesk load`：最近几分钟里 agent 有百分之几的时间在等卡。5% 以下还能加 agent，5%–10% 是满了，
   超过 10% 是多了（[运行、停止和升级](operations.md)）。
+
+在容器里自查 HotDesk 的视图在不在：`grep -c ' - fuse hotdesk ' /proc/self/mountinfo` 打印的是 160 左右，不是 0。
+容器停掉再起以后，视图会自己铺回来。
 
 如果有任务在等而卡看起来空着，先看 `hotdesk status`：那张卡可能正留给一个刚被放行、还在加载的任务，或者属于一个正在写 core
 文件的崩溃任务、一个不归 HotDesk 管的容器。已知限制见[已知的限制](limits.md)。

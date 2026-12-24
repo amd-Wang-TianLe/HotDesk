@@ -30,10 +30,10 @@ hotdesk/
   devices/amd_kfd.py                     the only device-specific file (ioctl numbers, sysfs paths, status files)
 bin/hotdesk       runs the command line from a checkout
 deploy/           hotdesk-container.sh (run as one container), hotdesk.service (systemd example)
-tests/unit/       no GPU needed: test_jobs, test_policy, test_looks, test_viewfs, test_selfcheck, test_load, test_order, test_start,
+tests/unit/       no GPU needed: test_jobs, test_policy, test_looks, test_viewfs, test_selfcheck, test_load, test_order, test_start, test_view_restart,
                   test_churn (made-up jobs through the daemon's start rules on a simulated clock); test_pause needs root + cgroup v2; test_view_detach needs root + the AMD driver's files (a real view, a real viewer);
                   test_ticket.sh (what tools/ticket does around the command it runs, tried without cards)
-tests/gpu/        scenarios on real cards (s00 ... s12), lib.py = the bench, run_all.sh, in_container.sh (no sudo)
+tests/gpu/        scenarios on real cards (s00 ... s12, s14), lib.py = the bench, run_all.sh, in_container.sh (no sudo)
 tests/progs/      five test programs doing the same work (Python, Python-then-compile, HIP, assembly, prebuilt binary);
                   build.sh and the Python one take the compile target from the machine's cards (gfx942, gfx950 ...)
 tests/probes/     q_all.py (asks about the cards in five ways), inspect_proc.py, early probes;
@@ -50,7 +50,7 @@ docs/             user documentation (English), docs/zh-CN/ (Chinese), docs/img/
 ## Running the tests
 
 ```bash
-for t in jobs policy looks viewfs selfcheck load order start churn; do python3 tests/unit/test_$t.py | tail -1; done
+for t in jobs policy looks viewfs selfcheck load order start churn view_restart; do python3 tests/unit/test_$t.py | tail -1; done
 bash tests/unit/test_ticket.sh                 # the queue ticket without cards: PASS / FAIL lines, about 25 s
 sudo python3 tests/unit/test_pause.py          # root + cgroup v2
 sudo python3 tests/unit/test_view_detach.py    # root + a machine with AMD GPUs
@@ -117,6 +117,15 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
     GET_VERSION calls of the container meanwhile (bounded: `READING_MAX_S`, `RT_HOLD_MAX_S`). Only
     the daemon decides when a view goes in or out - the viewer lays nothing by itself, and a viewer
     that is told to end hands its views back through the daemon (`viewer_leaves`).
+    A container that is stopped and started again keeps its id but not its view: the mounts went with the
+    old mount namespace. The daemon looks at the mount table of every new process of a viewed container
+    (`view_still_there`, `has_view`) and lays the view again when the process does not see it; and a process
+    that starts its runtime while the viewer says "no view here" waits for the view like those that come
+    while one is being laid - once (`runtime_now`, `rt_again`) - instead of reading the real card list.
+    The number of a mount namespace does not tell a restart: the kernel gives the number of a namespace that
+    has just gone to the next one made, and a container that was started again three times had the same
+    number each time. The first version of this compared the numbers; its unit test passed (it made the
+    numbers up) and on real cards the view came back only when a GPU program started (`s14_restart` part B).
 11. **A loop that swallows an exception or stands still says so.** keeper, daemon and viewer are
     single loops; `selfcheck.Watch` prints what a loop survived and, after 5 s without a round,
     where every thread stands. Every scenario fails if anything was printed (`Bench.self_reports`).
@@ -257,6 +266,7 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
 | ... and a one-card job waited 2 min 29 s for an empty card meanwhile | while a job holding cards waited for more, no job holding nothing was started - also on cards that job could never use | `tests/unit/test_policy.py` (a job that holds some of its cards and waits for the rest) |
 | (found by reading, the morning a machine with a reserved card went into service; no job had hit it yet) a job that touched its eighth card - an 8-card job, `HIP_VISIBLE_DEVICES=4,5,6,7`, `cuda:7` - waits for the reserved card for ever, keeping the cards it has | the reserved card is only never handed out; every container still sees it. Hiding it in the view (EPERM) was tried: every program then failed to find any card (15) | none yet: `s04_cards` part I checks that the card is never handed out; the tasks are told to use the cards from 0 |
 | in service: a CI command held three cards for ten minutes waiting for a fourth, twice; a test runner did the same with the card order of its first test | the job's card order lived as long as any of its processes that had started a GPU runtime - the runner itself - so every later test went back to the cards of the first one and never waited at its start | `s12_start` part G, `tests/unit/test_start.py` (a command that works in pieces) |
+| in service: one of four processes of a job that had waited at its start went for a reserved card; the job sat on its other three cards | its container had been stopped and started again after its view was laid: same id, new mount namespace, no view. The daemon took the view for still there, and the first process that found it missing was let on to read the real card list - its card 3 the machine's card 3 - while the other three were held until the view was back | `tests/unit/test_view_restart.py`, `s14_restart` |
 | the viewer's memory grew by about 8 MB an hour | names from the driver's process list were never dropped: the kernel keeps them cached and does not ask us to forget them | `tests/unit/test_viewfs.py` (`purge_gone`), `s09_soak` footprint; `HOTDESK_TRACEMALLOC=1` + the viewer's `sizes` command show where memory goes |
 
 ## Pitfalls when testing
@@ -304,6 +314,11 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
 - A job that waits at its runtime start has not reached `t_gpu0` in the C++ test programs (they ask how many
   cards there are first), so its `first_use_s` does not include that wait; in the PyTorch one it does. Use the
   `start_wait` / `start_go` events, or `t_loop0`, to see how long a job waited.
+- A number the kernel gives out is not an identity over time. Mount namespace numbers (the inode of
+  `/proc/<pid>/ns/mnt`), like pids, are given again as soon as they are free: a container that is started
+  again gets the namespace number it had. To know whether something is the same thing as before, look at
+  what it holds (its mount table, its start time), and try the check on a real machine - a unit test with
+  made-up numbers passes either way.
 - Not every Docker lets you start what HotDesk needs: one cluster's authorization plugin refused
   `--privileged` and `--pid=host`. Look at `docker info` (authorization plugins) before planning
   a run on a machine you do not administer; there is nothing to work around.

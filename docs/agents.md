@@ -242,10 +242,17 @@ nothing behind.
 
 On the host (the agents do not see this):
 
-- `hotdesk status`: who is on which card and for how long, who waits behind whom.
+- `hotdesk status`: who is on which card and for how long, who waits behind whom. A job is named by
+  the first 12 characters of its container's id (`docker inspect --format '{{.Id}}' <name>`), not
+  by the container's name. Only the lines that start with a card number are cards: the lines under
+  `waiting:` and those that start with `note:` are not.
 - `hotdesk load`: the share of their time the agents spent waiting over the last minutes. Under
   5 % there is room for more agents, between 5 and 10 % the machine is full, over 10 % there are
   too many ([Running, stopping and upgrading](operations.md)).
+
+To see from inside a container whether HotDesk's view is there: `grep -c ' - fuse hotdesk ' /proc/self/mountinfo`
+prints some 160 lines' worth, not 0. A container that is stopped and started again gets its view
+back by itself.
 
 If a job waits although cards look free, look at `hotdesk status` first: a card may be on its
 way to a job that has just been let start and is still loading, or belong to a crashed job whose

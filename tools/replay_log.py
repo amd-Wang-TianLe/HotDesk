@@ -190,6 +190,7 @@ def simulate(strs, wait=60.0, age=0.0, ask="known", head=True, keep=None, promis
     d.save_kinds = lambda: None
     d.view = types.SimpleNamespace(sock=object(), call=lambda msg, timeout=None: {"mounted": True}, peer_gone=lambda: False)
     d.viewed, d.rt_pids, d.cards_dirty, d.last_est, d.lay, d.unlay, d.reading = set(), {}, False, None, {}, {}, {}
+    d.rt_held, d.rt_again, d.view_ns = {}, set(), {}
     d.recog = types.SimpleNamespace(r=types.SimpleNamespace(tgid=lambda tid: tid))
     d.by_pid, d.looks, d.stats, d.let_go, d.hidden, d.aborts = {}, {}, {"errors": 0}, {}, {}, {}
     d.count_ok = {} if COUNTS[0] else _Forgets()          # "counting was right last time": only from logs that recorded a count

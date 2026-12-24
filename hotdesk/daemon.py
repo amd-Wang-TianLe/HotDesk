@@ -134,6 +134,8 @@ class Daemon:
         self.view_leaving = False
         self.reading: dict = {}                       # pid -> (container, since): started its runtime, reads the card list
         self.rt_held: dict = {}                       # container -> runtime starts waiting for its view [(fd, call, since)]
+        self.rt_again: set = set()                    # ids of runtime starts that have waited once for a view found missing
+        self.view_ns: dict = {}                       # container -> (mount namespace its view was laid into, a process of it then)
         self.t_read = 0.0
         self.watchdog = Watch("daemon")
         self.orders: dict = {}                        # job key -> {"order", "k", "pids", "t"}
@@ -352,6 +354,7 @@ class Daemon:
             return                                      # no viewer running: cards keep their real order
         if r.get("ok"):
             self.viewed.add(container)
+            self.view_ns[container] = (self.mnt_ns(pid), pid)
             self.note_hidden(container, r.get("hidden", []))
             self.event("view", container=container[:12], hidden=r.get("hidden", []))
         else:
@@ -364,6 +367,52 @@ class Daemon:
             self.hidden[container[:12]] = pos
         else:
             self.hidden.pop(container[:12], None)
+
+    @staticmethod
+    def mnt_ns(pid: int) -> int:
+        """The mount namespace of a process (0: cannot tell)."""
+        try:
+            return os.stat(f"/proc/{pid}/ns/mnt").st_ino
+        except OSError:
+            return 0
+
+    @staticmethod
+    def has_view(pid: int):
+        """Does this process see our view - is one of its mounts in the process's mount table? None: cannot tell."""
+        try:
+            with open(f"/proc/{pid}/mountinfo") as f:
+                return any(" - fuse hotdesk " in line for line in f)
+        except OSError:
+            return None
+
+    @staticmethod
+    def same_container(pid: int, container: str) -> bool:
+        try:
+            with open(f"/proc/{pid}/cgroup") as f:
+                return bool(container) and container in f.read()
+        except OSError:
+            return False
+
+    def view_still_there(self, container: str, pid: int) -> None:
+        """A new process of a container we have laid a view into. A container that was stopped and started again
+        keeps its id but has a new mount namespace: the view went with the old one, and the first program to start
+        its GPU runtime there would read the real card list - its card 3 the machine's card 3, whoever holds it,
+        reserved or not. (In service: one of four processes of a job that had waited for its cards went for the
+        reserved card and the job sat on the other three.)
+        What tells is the new process's own mount table. The number of its mount namespace does not: the kernel
+        gives the number of a namespace that has just gone to the next one made, and a container that is started
+        again came back with the old number every time it was tried on real machines."""
+        if container not in self.viewed or not pid or self.view_leaving or container in self.unlay:
+            return
+        if self.has_view(pid) is not False:
+            return                                  # it sees the view (or it is gone already: nothing to tell from)
+        was = self.view_ns.get(container)
+        if was and was[1] and self.same_container(was[1], container) and self.has_view(was[1]):
+            return                                  # (a process that only left the container's namespace does not count:
+                                                    #  the one the view was laid for still has it)
+        self.viewed.discard(container)
+        self.view_ns.pop(container, None)
+        self.event("view_lost", container=container[:12], why="the container was started again")
 
     def want_view(self, container: str) -> None:
         """A view belongs into this container; lay_views picks the moment."""
@@ -453,6 +502,7 @@ class Daemon:
         """Decide which cards this process sees first, then let its runtime read the card list."""
         if not seccomp.still_valid(fd, n.id):
             return
+        held = False
         try:
             pid = self.recog.r.tgid(n.tid)
             if container is None:
@@ -462,13 +512,25 @@ class Daemon:
                 self.reading[pid] = (container, time.monotonic())
                 if len(self.reading) > 20000:
                     self.reading.clear()
-            self.on_runtime_start(n.tid)
+            if self.on_runtime_start(n.tid) is False and container and n.id not in self.rt_again \
+                    and container in self.lay and self.view.sock is not None:
+                # Its container has no view (it was started again, or the viewer is a new one) and one is on its way:
+                # this process must not read the card list before it is there - it would see the real card numbers.
+                # It waits with the runtime starts that come while a view is laid (lay_views lets them go), once.
+                self.reading.pop(pid, None)
+                self.rt_again.add(n.id)
+                if len(self.rt_again) > 20000:
+                    self.rt_again.clear()
+                self.rt_held.setdefault(container, []).append((fd, n, time.monotonic(), True))
+                held = True
         except Exception as e:                          # our bug must not hang a program
             self.stats["errors"] += 1
             self.event("error", where="runtime_go", what=repr(e))
             self.watchdog.caught("a runtime start")
         finally:
-            seccomp.let_continue(fd, n.id)
+            if not held:
+                self.rt_again.discard(n.id)
+                seccomp.let_continue(fd, n.id)
 
     def detach_views(self) -> None:
         """The viewer has died. Its views now answer every read with an error, so a program starting
@@ -983,21 +1045,23 @@ class Daemon:
             o["n"] = max(o.get("n") or 0, self.lookalikes(job.key, pid, waiting_only=False) + 1)   # (see expected_cards: count_ok)
         return o
 
-    def on_runtime_start(self, tid: int) -> None:
+    def on_runtime_start(self, tid: int) -> bool | None:
+        """Tell the viewer in which order this process sees the cards. False: its container has no view."""
         if not self.cfg.spread:
-            return
+            return None
         pid = self.recog.r.tgid(tid)
         job = self.job_of(pid)
         if job is None or not job.container:
-            return
+            return None
         o = self.make_order(job, pid)
         r = self.view.call({"op": "order", "pid": pid, "order": o["order"], "container": job.container})
         if r is None:
-            return
-        if not r.get("mounted", True):                  # the viewer has no view there (it is a new one)
-            self.viewed.discard(job.container)
+            return None
+        if not r.get("mounted", True):                  # the viewer has no view there (it is a new one, or the container
+            self.viewed.discard(job.container)          # was started again): one is laid, and the caller waits for it
+            self.view_ns.pop(job.container, None)
             self.want_view(job.container)
-            return
+            return False
         self.viewed.add(job.container)
         o["pids"].add(pid)
         o.setdefault("t_pid", {})[pid] = time.monotonic()
@@ -1560,6 +1624,7 @@ class Daemon:
                     self._safe_call(m)
             elif ev == "filter":
                 self.event("container_process", container=m.get("container", "")[:12], pid=m.get("pid"))
+                self.view_still_there(m.get("container", ""), m.get("pid") or 0)
                 self.want_view(m.get("container", ""))
                 self.lay_views(time.monotonic())        # (at once if nobody there is reading the card list)
             elif ev == "ready":
