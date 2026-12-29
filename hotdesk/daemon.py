@@ -10,6 +10,7 @@ longer than usual.
 """
 from __future__ import annotations
 
+import errno
 import fcntl
 import json
 import os
@@ -23,7 +24,7 @@ from dataclasses import dataclass, field
 from . import pause, seccomp
 from .devices import amd_kfd as kfd
 from . import viewfs
-from .jobs import Recognizer, descendants, dumping_core, name_of
+from .jobs import Recognizer, container_name, descendants, dumping_core, name_of
 from .keeper import Front
 from .policy import ACTIVE, LENT, Policy
 from .selfcheck import Watch
@@ -39,6 +40,7 @@ START_KEEP_NEW_S = 15.0  # ... a program we cannot tell (not seen before, or som
                          # within 10 s mostly (a script that starts the runtime while it imports its libraries). A minute
                          # of "these are its cards" for each of them left an empty machine closed to everybody else
 START_GONE_S = 2.0       # a waiting call that vanished (a signal interrupted it) is expected back within this time
+HOLDERS = ("hd_sleep.py", "hd_sleep1.py")    # tools/ticket: processes that hold a card for a command; not "another program" of it
 NO_VIEWER_S = 10.0       # without a viewer for this long, nobody is kept waiting at the start (no way to show free cards first)
 DRAIN_SLACK = 512 << 20            # memory a card may still be short of "all given back" when it is handed on
 DRAIN_MAX_S = 60.0                 # ... or after this long at the latest
@@ -122,6 +124,7 @@ class Daemon:
         self.pidfds: dict[int, int] = {}              # pidfd -> pid (admitted or waiting)
         self.jobinfo: dict[tuple, dict] = {}          # job key -> label etc. for people
         self.cache: dict[tuple, object] = {}          # (pid, start) -> recognised job
+        self.cnames: dict = {}                        # container id -> the name Docker gave it ("" if not known)
         self.recent_dead: dict[int, float] = {}
         self.budget = cfg.vram_budget_mb << 20
         self.stats = {"calls": 0, "queue_calls": 0, "alloc_calls": 0, "parked": 0, "errors": 0}
@@ -269,9 +272,13 @@ class Daemon:
             # The agent is settled by the first process seen of a job: a later one may have lost its
             # ancestors (a background child whose launcher has exited) and would look like nobody's.
             self.jobagent.setdefault(job.key, name_of(job.agent))
+            if job.container not in self.cnames:
+                if len(self.cnames) > 2000:
+                    self.cnames.clear()
+                self.cnames[job.container] = container_name(job.container, pid)
             self.jobinfo[job.key] = {"label": job.label, "sig": job.sig, "container": job.container[:12],
                                      "agent": self.jobagent[job.key], "by": (job.spawner.comm if job.spawner else ""),
-                                     "program": job.kind}
+                                     "program": job.kind, "name": self.cnames[job.container]}
         self.jobseen[job.key] = time.monotonic()
         return job
 
@@ -1181,6 +1188,14 @@ class Daemon:
             self.event("unknown_caller", pid=pid, card=card)
             seccomp.let_continue(fd, n.id)
             return
+        if card in self.reserved:
+            # A card that is given to nobody never becomes free. Parked, the call would wait for ever and the job with
+            # it - with its other cards in its hands (a job on all cards of a machine that has one reserved, "cards
+            # 4,5,6,7", cuda:7). The call fails instead, at once: the program says it could not use that card.
+            seccomp.answer(fd, n.id, error=errno.EPERM)
+            self.stats["refused"] = self.stats.get("refused", 0) + 1
+            self.event("refused", job=job.key, pid=pid, card=card, kind=kind, why="reserved")
+            return
         o = self.orders.get(job.key)
         if o is not None and "lead" not in o:
             o["lead"] = now - o["t"]                    # how long this program takes from its runtime start to its first card
@@ -1582,8 +1597,11 @@ class Daemon:
         for pid in pids:
             p = self.recog.r.read(pid)
             if p is not None:
-                seen.add((p.exe, tuple(a for a in p.argv[1:2] if not a.startswith("-"))))
-        return len(seen)
+                first = tuple(a for a in p.argv[1:2] if not a.startswith("-"))
+                if first and os.path.basename(first[0]) in HOLDERS:
+                    continue                            # it only keeps the card for the command that runs next to it
+                seen.add((p.exe, first))
+        return max(1, len(seen))
 
     # ---- starting while jobs are already running ---------------------------------------------
     def adopt_existing(self) -> None:

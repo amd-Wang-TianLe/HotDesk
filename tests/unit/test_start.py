@@ -357,6 +357,23 @@ check("the event log says what the number of cards was guessed from: how, the pr
 big, _ = start(d, 20, "python3 /x/test.py", procs=8)
 check("a job of eight processes is not kept at its start for eight cards that will never be free together", not big)
 
+# a call for the reserved card itself: refused at once
+import errno  # noqa: E402
+answers = []
+real_answer, real_continue = seccomp.answer, seccomp.let_continue
+seccomp.answer = lambda fd, nid, val=0, error=0: answers.append(("answer", nid, val, error)) or True
+seccomp.let_continue = lambda fd, nid: answers.append(("continue", nid)) or True
+g = daemon()
+g.reserved, g.parked, g.arrival, g.stats = {107}, {}, 0.0, {"parked": 0}
+g.by_pid[9001] = types.SimpleNamespace(key=("c" * 12, "s1"), label="python3 /x/eight.py", container="c" * 12, sig="python3 /x/eight.py")
+g.door(3, types.SimpleNamespace(tid=9001, id=77, abi="x86_64"), 9001, 107, "queue")
+check("a call for a card that is given to nobody fails at once and is not parked (parked, the job would wait for ever with its other "
+      "cards in its hands)", answers == [("answer", 77, 0, errno.EPERM)] and not g.parked and g.log[-1][0] == "refused"
+      and g.log[-1][1].get("card") == 107, str(answers) + " " + str(g.log[-1:]))
+g.door(3, types.SimpleNamespace(tid=9002, id=78, abi="x86_64"), 9002, 107, "queue")
+check("a caller we cannot tell is still let through, also there (our doubt never stops a program)", answers[-1] == ("continue", 78), str(answers[-1:]))
+seccomp.answer, seccomp.let_continue = real_answer, real_continue
+
 # ---- a command that works in pieces: once it has left its cards, its next runtime start is a new start ----------
 def used_and_left(d, pids, cards_of_job):
     """The processes took the job's cards, computed, and are gone; what the daemon has on its books afterwards."""

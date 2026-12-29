@@ -22,6 +22,7 @@ Everything is read from /proc of the host; nothing is asked of the process.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 from dataclasses import dataclass, field
@@ -222,6 +223,25 @@ def container_of(cgroup_text: str) -> str:
 
 _RUNS_A_SCRIPT = re.compile(r"python[0-9.]*|pypy[0-9.]*|bash|sh|zsh|dash|perl|ruby|node|julia|Rscript")
 _OPT_WITH_VALUE = ("-X", "-W", "-Q")                 # interpreter options that take the next word
+
+
+def container_name(cid: str, pid: int, host_root: str = "/proc/1/root", proc: str = "/proc") -> str:
+    """The name Docker gave a container, for people ("" when it cannot be told: another runtime, no
+    access). Docker keeps it in <its data directory>/containers/<id>/config.v2.json; the data directory
+    is read from the overlay mount that is the root of a process of the container. Jobs are still
+    told apart by the container's id - a name can be given to another container tomorrow."""
+    try:
+        with open(f"{proc}/{pid}/mountinfo") as f:
+            for line in f:
+                head, _, tail = line.partition(" - ")
+                if tail.startswith("overlay ") and head.split()[4:5] == ["/"]:
+                    m = re.search(r"(?:upperdir|workdir)=([^,\s]+?)/overlay2/", tail)
+                    if m:
+                        with open(f"{host_root}{m.group(1)}/containers/{cid}/config.v2.json") as g:
+                            return str(json.load(g).get("Name", "")).lstrip("/")[:80]
+    except (OSError, ValueError, AttributeError):
+        pass
+    return ""
 
 
 def kind_of(argv: list) -> str:

@@ -120,6 +120,11 @@ def _age(s: float) -> str:
     return f"{s}s" if s < 120 else f"{s // 60}m{s % 60:02d}s" if s < 7200 else f"{s // 3600}h{s % 3600 // 60:02d}m"
 
 
+def _cname(j: dict) -> str:
+    """The container's name after its id, when the daemon could tell it: "[<id>] (<name>) <command>"."""
+    return f" ({j['name']})" if j.get("name") else ""
+
+
 def cmd_status(a) -> None:
     path = os.path.join(a.state_dir, "status.json")
     try:
@@ -138,7 +143,7 @@ def cmd_status(a) -> None:
             print(f"{c['index']:>4}  {'reserved' if c.get('reserved') else 'outside' if c['external'] else 'free':<9}")
         for j in c["jobs"]:
             state = ("held" if j.get("held") else "lent") if j["state"] == "lent" else "shared" if j["shared"] else "in use"
-            print(f"{c['index']:>4}  {state:<9} {_age(j['for_s']):>7}  [{j.get('container', '')}] {j.get('label', '')[:90]}"
+            print(f"{c['index']:>4}  {state:<9} {_age(j['for_s']):>7}  [{j.get('container', '')}]{_cname(j)} {j.get('label', '')[:90]}"
                   f"  (pids {','.join(map(str, j['pids']))})")
     for c in st["cards"]:
         for j in c["jobs"]:
@@ -151,10 +156,10 @@ def cmd_status(a) -> None:
         print("waiting:")
         for j in waiting:
             print(f"   card {','.join(map(str, j['waiting_for']))}  {_age(j['waiting_s']):>7}  "
-                  f"[{j.get('container', '')}] {j.get('label', '')[:90]}")
+                  f"[{j.get('container', '')}]{_cname(j)} {j.get('label', '')[:90]}")
         for j in starting:                               # not shown any card yet: it takes whichever are free first
             print(f"   {j['needs']} free card{'s' if j['needs'] != 1 else ''}  {_age(j['waiting_s']):>7}  "
-                  f"[{j.get('container', '')}] {j.get('label', '')[:90]}")
+                  f"[{j.get('container', '')}]{_cname(j)} {j.get('label', '')[:90]}")
 
 
 def cmd_load(a) -> None:

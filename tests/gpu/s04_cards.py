@@ -248,6 +248,21 @@ b.check("I. 留出一张卡不分给任何人（--reserve-cards 7）：8 个单�
 b.check("I. 状态里这张卡标着 reserved，上面一直没有任务",
         [c["index"] for c in st.get("cards", []) if c.get("reserved")] == [7] and not st["cards"][7]["jobs"] and "reserved" in st_text,
         " / ".join(x.strip() for x in st_text.splitlines() if "reserved" in x))
+# ... and a job that touches the reserved card (the last one of the cards it sees): it fails at once - before this the
+# call was parked for ever, and the job waited with the other cards in its hands
+X = [b.add("X7", "hip", c1, seconds=2.0, device=7), b.add("XP", "py", c2, seconds=2.0, device=7)]
+hx = b.start(X)
+b.wait(hx, 90)
+took = [(j.t_exit - j.t_launch) if j.t_exit and j.t_launch else -1 for j in X]
+refused = [e for e in b.events_list() if e["ev"] == "refused"]
+stx = b.status()
+b.check("I. 任务碰到留出的那张卡（它看到的最后一张）：这一下立刻失败，程序报错退出，不是一直等",
+        all(j.result is None and j.rc not in (0, None) for j in X) and all(0 <= t < 40 for t in took)
+        and len({e.get("pid") for e in refused}) >= 2 and all(e.get("card_index") == 7 for e in refused),
+        "; ".join(f"{j.label}: {t:.1f} 秒后退出码 {j.rc}，{(j.err or '').strip().splitlines()[-1][:110] if (j.err or '').strip() else '没有报错文字'}" for j, t in zip(X, took)))
+b.check("I. 之后没有任务在等卡，留出的卡上没有任务，其余 7 张卡都空着",
+        not [j for j in stx.get("jobs", []) if j.get("waiting_for")] and not stx.get("starting") and not stx["cards"][7]["jobs"]
+        and all(not c["jobs"] for c in stx["cards"][:7]), str([(c["index"], len(c["jobs"])) for c in stx["cards"]]))
 errs = [e for e in b.events_list() if e["ev"] in ("error", "view_failed")]
 b.check("整个过程门卫没有报过内部错误", not errs, str(errs[:2]) if errs else "")
 b.cleanup()
