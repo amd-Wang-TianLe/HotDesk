@@ -17,7 +17,8 @@
 # HD_IMAGE = the test image (also used for the bench container unless HD_BENCH_IMAGE is set),
 # HD_DOCKER_BIN = a docker client to use inside if the host's own does not run in that image,
 # HD_DOCKER_EXTRA = more `docker run` options for every test container and for the bench container
-# (e.g. "--ulimit core=1": a crashed process leaves no crash dump, the system's dump handler is not even called).
+# (e.g. "--ulimit core=1": a crashed process leaves no crash dump, the system's dump handler is not even called),
+# HD_DOCKER_SOCK = the docker to use when it is not the machine's usual one (set DOCKER_HOST for this script to the same).
 set -euo pipefail
 case "${1:-}" in start|build|unit|run|exec|stop) ;; *) sed -n '2,20p' "$0"; exit 2 ;; esac
 HD=${HD:-$(cd "$(dirname "$0")/../.." && pwd)}
@@ -40,7 +41,7 @@ case "${1:-}" in
     docker_bin=${HD_DOCKER_BIN:-$(readlink -f "$(command -v docker)")}
     strace=(); [ -x /usr/bin/strace ] && strace=(-v /usr/bin/strace:/usr/bin/strace:ro)   # s10 copies it into a test container
     docker run -d --name "$BENCH" --privileged --pid=host --cgroupns=host --network none \
-      -v /var/run/docker.sock:/var/run/docker.sock -v "$docker_bin":/usr/local/bin/docker:ro \
+      -v "${HD_DOCKER_SOCK:-/var/run/docker.sock}":/var/run/docker.sock -v "$docker_bin":/usr/local/bin/docker:ro \
       -v "$HD/tests/gpu/nosudo/sudo":/usr/local/sbin/sudo:ro "${strace[@]}" \
       -v /run/hotdesk:/run/hotdesk -v "$HD":"$HD":ro -v "$RUN":"$RUN" \
       -e HD="$HD" -e RUN="$RUN" -e HD_PREFIX="$HD_PREFIX" -e HD_IMAGE="$HD_IMAGE" -e HD_DOCKER_EXTRA="${HD_DOCKER_EXTRA:-}" \
@@ -50,11 +51,11 @@ case "${1:-}" in
                     for t in pgrep pkill find; do command -v $t >/dev/null || echo "missing in the image: $t"; done'
     ;;
   build)
-    docker run --rm --device /dev/kfd --device /dev/dri -v "$HD":/hd:ro -v "$RUN":/out "$HD_IMAGE" bash /hd/tests/progs/build.sh /out/build
+    docker run --rm --network none --device /dev/kfd --device /dev/dri -v "$HD":/hd:ro -v "$RUN":/out "$HD_IMAGE" bash /hd/tests/progs/build.sh /out/build
     inside bash -c 'mkdir -p "$RUN/prebuilt" && cp "$RUN"/build/co_loader "$RUN"/build/lcg_prebuilt.co "$RUN"/build/rawdoor "$RUN/prebuilt/"'
     ;;
   unit)
-    inside bash -c 'for t in jobs policy looks viewfs selfcheck load order start churn pause view_detach; do printf "%-12s " $t; python3 tests/unit/test_$t.py 2>&1 | tail -1; done'
+    inside bash -c 'for t in jobs policy looks viewfs selfcheck load order start churn view_restart pause view_detach; do printf "%-12s " $t; python3 tests/unit/test_$t.py 2>&1 | tail -1; done'
     ;;
   run)
     shift

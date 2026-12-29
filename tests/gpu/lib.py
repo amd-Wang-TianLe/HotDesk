@@ -238,8 +238,8 @@ class Bench:
         return name
 
     def cleanup(self) -> None:
-        for c in self.containers:
-            sh(["docker", "rm", "-f", c])
+        if self.containers:                              # (in one command: Docker ends them side by side, each can take 10 s)
+            sh(["docker", "rm", "-f", *self.containers])
         self.containers = []
 
     # ---- reference results and per-step times ---------------------------------------------
@@ -417,6 +417,18 @@ class Bench:
             props = dict(line.split(None, 1) for line in sh(["sudo", "-n", "cat", f"{base}/{n}/properties"]).stdout.splitlines() if " " in line)
             out.append(int(props.get("drm_render_minor", -1)))
         return out
+
+    def beside(self, device: int = 0) -> tuple:
+        """Options of `docker run` that keep a container to the CPUs and the memory of the socket this card is on. On a machine
+        with two sockets the same program takes several percent longer per step when it happens to run on the other one, and
+        the kernel puts it there more often when two programs are started together: a comparison of times needs both sides
+        in the same place (tests/probes/timing_ab.py measures all of this)."""
+        try:
+            node = open(f"/sys/class/drm/renderD{self.render_minors()[device]}/device/numa_node").read().strip()
+            cpus = open(f"/sys/devices/system/node/node{int(node)}/cpulist").read().strip()
+        except (OSError, ValueError, IndexError):
+            return ()                                    # one socket, or it cannot be told
+        return ("--cpuset-cpus", cpus, "--cpuset-mems", node)
 
     def occupied(self) -> dict:
         """Physical card -> labels of the jobs HotDesk has on it right now (from its status)."""

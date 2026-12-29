@@ -3,8 +3,11 @@
 
 Part 1, for each kind of program, two jobs wanting the same card at the same moment:
     alone  /  with HotDesk (they queue)  /  without HotDesk (they collide).
-The run alone is done three times: machines differ in how much the same program varies from run
-to run (1-2 % on one, 3 % on another), and "the same as alone" means "not outside that range".
+The run alone is done five times, in between the others: machines differ in how much the same
+program varies from run to run (1-2 % on one, 3 % on another), and "the same as alone" means "not
+outside that range". All containers may use the CPUs and the memory of the card's own socket only:
+on the MI300X machine the same program takes 4 % longer per step when it runs on the other one, and
+of two programs started together the kernel puts one there more often than one started by itself.
 Part 2, profilers wrapped around a job that has to wait at the gate: torch.profiler inside a
 Python job, rocprofv3 around a HIP program and around a Python program.
 """
@@ -18,11 +21,12 @@ from lib import KINDS, Bench, sh  # noqa: E402
 
 b = Bench("s08_timing", "结果和计时：独占、共用有门卫、共用没门卫；包着 profiler 跑")
 b.gate_start("--no-spread")          # this scenario is about queueing on one card: keep the cards' real numbers
-g1, g2 = b.container("t1"), b.container("t2")
-p1, p2 = b.container("u1", gated=False), b.container("u2", gated=False)
+near = b.beside(0)
+g1, g2 = b.container("t1", extra=near), b.container("t2", extra=near)
+p1, p2 = b.container("u1", gated=False, extra=near), b.container("u2", gated=False, extra=near)
 b.referee_start()
 rows = []
-SOLO_RUNS = 3
+SOLO_RUNS = 5                         # (with three, chance alone put a queued job 3 % outside their range in one check of twenty)
 
 
 def spread(xs):
@@ -37,15 +41,12 @@ def outside(x, alone):
 
 for kind in KINDS:
     solo = b.calib[kind]
-    ones = []
-    for i in range(SOLO_RUNS):                    # alone, in a managed container; a few times, to see how much
-        ones.append(b.add(f"s{kind}{i or ''}", kind, g1, seconds=4.0))   # this machine varies from run to run by itself
-        b.run(jobs=[ones[-1]])
-    one = ones[0]
+    ones = [b.add(f"s{kind}{i or ''}", kind, g1, seconds=4.0) for i in range(SOLO_RUNS)]   # alone, in a managed container; a few
+    one = ones[0]                                 # times, to see how much this machine varies from run to run by itself
     a = [b.add(f"g{kind}{i}", kind, c, seconds=4.0) for i, c in enumerate((g1, g2))]   # two at once, managed: they queue
-    b.run(jobs=a)
     u = [b.add(f"n{kind}{i}", kind, c, seconds=4.0) for i, c in enumerate((p1, p2))]   # two at once, unmanaged: they collide
-    b.run(jobs=u)
+    for jobs in (ones[:1], ones[1:2], a, ones[2:3], u, ones[3:4], ones[4:]):     # (in turns: a drift of the machine meets all of them)
+        b.run(jobs=jobs)
     b.check_results(ones + a + u)
     if not all(j.result for j in ones + a + u):
         continue

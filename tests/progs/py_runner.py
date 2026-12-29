@@ -26,7 +26,8 @@ a = ap.parse_args()
 
 import torch  # noqa: E402
 
-print(f"RUNNER {a.label} sees {torch.cuda.device_count()} cards", flush=True)   # its runtime start; it never uses a card itself
+torch.cuda.init()                                      # its runtime start (device_count() alone does not start one in every PyTorch)
+print(f"RUNNER {a.label} sees {torch.cuda.device_count()} cards", flush=True)   # it never uses a card itself
 here = os.path.dirname(os.path.abspath(__file__))
 rc = 0
 cards, gaps = a.cards.split(";"), [float(x) for x in str(a.gap).split(";")]

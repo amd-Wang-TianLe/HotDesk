@@ -10,6 +10,7 @@ programs run in both; everything a program could notice is compared:
   4  a debugger-style tool (strace) still works on a managed job
   5  a program's own timers and signals while it waits at the door
 """
+import glob
 import json
 import os
 import re
@@ -39,13 +40,31 @@ def inspect(c, label):
         return {"error": r.stdout[-200:] + r.stderr[-200:]}
 
 
+def settled(label, timeout=60.0):
+    """Wait until the program has been computing for a second (how long it takes to get there differs from run to run)."""
+    since, end = None, time.time() + timeout
+    while time.time() < end:
+        for d in glob.glob("/sys/class/kfd/kfd/proc/[0-9]*"):
+            try:
+                mine = f"--label {label} " in open(f"/proc/{os.path.basename(d)}/cmdline").read().replace("\0", " ") + " "
+                if mine and any(int(open(f).read() or 0) for f in glob.glob(d + "/stats_*/cu_occupancy")):
+                    since = since or time.time()
+            except (OSError, ValueError):
+                pass
+        if since and time.time() - since > 1.0:
+            return True
+        time.sleep(0.1)
+    return False
+
+
 # ---- 1. the running process and its output, per kind of program -----------------------------------------------
 seen = {}
 for kind in KINDS:
     for c in (zp, zg):
-        j = b.add(f"N_{kind}", kind, c, seconds=6.0, device=0)
+        b.run(jobs=[b.add(f"V_{kind}", kind, c, seconds=0.5, device=0)])     # (the first run in a container compiles: temporary files with
+        j = b.add(f"N_{kind}", kind, c, seconds=6.0, device=0)              # made-up names are open meanwhile)
         h = b.start([j])
-        time.sleep(4.0)
+        settled(j.label)
         seen[(kind, c)] = (j, inspect(c, j.label))
         b.wait(h, 120)
     (jp, ip), (jg, ig) = seen[(kind, zp)], seen[(kind, zg)]

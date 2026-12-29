@@ -38,7 +38,9 @@ tests/progs/      five test programs doing the same work (Python, Python-then-co
                   build.sh and the Python one take the compile target from the machine's cards (gfx942, gfx950 ...)
 tests/probes/     q_all.py (asks about the cards in five ways), inspect_proc.py, early probes;
                   view_relay_race.py / view_kill_hang.py: bursts of jobs while the viewer is killed or ended;
-                  count_mp.py: what the count of a command's processes makes of Python's multiprocessing (no card needed)
+                  count_mp.py: what the count of a command's processes makes of Python's multiprocessing (no card needed);
+                  timing_ab.py: the same program with and without HotDesk in random order - does HotDesk slow it down, or
+                  does the machine drift?
 tests/fake/       stand-ins that spawn commands the way Claude Code / Codex / Gemini CLI do
 tools/            referee.py (independent check from driver records), observe.py (log-only gate), make_diagram.py,
                   replay_log.py (a real event log through the daemon's own start rules, on a simulated clock);
@@ -281,7 +283,13 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
 - Per-step timings compare against `calib.json` of the same machine; do not carry it across machines.
 - Machines differ in how much the same program varies from run to run (within 1.5 % on the MI308X
   machine, up to 3.2 % on the MI300X one). A check of the form "as fast as alone" must compare with
-  several runs alone (`s08_timing` does three), not with one run and a fixed percentage.
+  several runs alone (`s08_timing` does five, in turns with the others), not with one run and a fixed percentage.
+- On a machine with two CPU sockets a program that hands its card many short launches takes several percent longer per step
+  when the kernel runs it on the socket its card is not on. Compare times only between containers that keep to one socket
+  (`Bench.beside`), in turns, not one block after the other. `tests/probes/timing_ab.py` tells such a machine from a real
+  slow-down: the same program with and without HotDesk in random order.
+- `docker rm -f` / `docker stop` of a container with Docker's default AppArmor profile can take 10 s: its processes, and the
+  job on the card, live that long. Count from the end of the process, not from the command (`s07_faults` part D).
 - The processes of one command start and end a moment apart, and each card goes to the next job
   as soon as that card is free. Check queueing card by card, not "command after command".
 - A job that starts its runtime in a burst of others needs up to half a second to read the card

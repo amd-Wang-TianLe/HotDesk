@@ -174,7 +174,7 @@ b.check("E. 还有归它管的容器在跑就把 HotDesk 停掉：它在日志�
         + ("出错崩溃了，系统在给它写崩溃转储（要几分钟，写完之前进程还在）" if dump else f"退出码 {E0.rc}"
            + ("（结果正确）" if E0.rc == 0 and E0.checksum == b.reference(E0.n, E0.iters) else "（出错：它下一次申请显存的调用失败了）")))
 pid3 = sh(["docker", "inspect", "-f", "{{.State.Pid}}", c3]).stdout.strip()
-left = sh(["sudo", "-n", "grep", "-c", "hotdesk", f"/proc/{pid3}/mountinfo"]).stdout.strip()
+left = sh(["sudo", "-n", "grep", "-c", " - fuse hotdesk ", f"/proc/{pid3}/mountinfo"]).stdout.strip()      # (not every path with that word in it)
 b.check("E. 停掉时它把放进各容器的那层视图收走了", left == "0", f"容器里剩余的挂载点 {left} 个")
 r = sh(["docker", "exec", c3, "true"])
 b.check("E. HotDesk 停着的时候：对归它管的容器 docker exec 会被拒绝（连不上门卫）", r.returncode != 0 and "seccomp agent" in r.stdout + r.stderr,

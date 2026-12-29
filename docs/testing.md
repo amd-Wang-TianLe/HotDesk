@@ -51,7 +51,7 @@ leave nothing behind.
 | s05 queries (incl. large-memory jobs back to back) | 90 | pass | pass |
 | s06 long holders (threshold 20 s); s06_long (the real 10 minutes) | 32 + 9 | pass | pass |
 | s07 faults (killed, crashed while the system writes a crash dump, container removed, daemon restarted, outside processes, `docker exec --privileged`) | 34 | pass | pass |
-| s08 results and timing (alone three times / with HotDesk / without; torch.profiler, rocprofv3) | 68 | pass | pass |
+| s08 results and timing (alone / with HotDesk / without; torch.profiler, rocprofv3) | 68 ⁵ | pass | pass |
 | s09 long mixed run, 10-minute version (about 700 commands; the daemon restarted, the keeper killed, the viewer killed or ended normally meanwhile) | 10 ³ | pass | pass |
 | s10 zero intrusion, item by item | 46 | pass | pass ¹ |
 | s11 deployed as the README says: as one container, on the host (`bin/hotdesk up`), with the systemd example; each of the three processes killed; the upgrade steps; stopped and started with containers running | 48 | pass | pass |
@@ -69,6 +69,9 @@ part: one card reserved), see below.
 ³ 11 since 2026-12-20: jobs that need four cards must not be kept behind the one-card jobs that keep arriving.
 
 ⁴ New on 2026-12-20; that version ran on two further MI300X machines, see below.
+
+⁵ 78 since 2026-12-29: the run alone is done five times instead of three, in turns with the others, and
+all of them on the CPUs and the memory of the card's own socket; see "Two CPU sockets" below.
 
 Totals on these two machines (the version of 2026-12-18): 526 checks on MI308X, 525 on MI300X,
 nothing failed; the version of 2026-12-20: 613 checks on a further MI300X machine, the one of
@@ -246,6 +249,27 @@ times and ended normally 7 times, and none of the three processes reported a pro
 The same run on MI300X (current version): 12,384 commands, all correct, 541,000 referee samples;
 the daemon restarted 23 times, the keeper killed 14 times, the viewer killed 8 times and ended
 normally 7 times, nothing reported.
+
+**Two CPU sockets (2026-12-29).** On an MI300X machine with two sockets (Linux 6.8) five of the 68
+checks of s08 failed: jobs that had queued were 4.5 to 6 % beside the runs alone, some slower,
+some faster. `tests/probes/timing_ab.py` runs the same program over and over in random order, with
+and without HotDesk, and notes where it ran:
+
+| the HIP program, 14 rounds, 0.069 ms per step | anywhere on the machine | CPUs and memory of the card's socket only |
+|---|---|---|
+| runs without HotDesk differ among themselves by (9 of 10) | 5 - 8 % | 3 % |
+| managed, alone, against not managed | +2.3 % [-0.7, +3.8] | -0.1 % [-1.3, +0.4] |
+| managed, after queueing, against not managed | +2.0 to +2.5 % [+0.4, +4.6] | 0.0 % [-0.4, +0.4] |
+| two programs at once without HotDesk, a card each, against one | +2.0 % [-1.7, +2.7] | |
+
+(In brackets the range that holds 95 % of resampled medians.) A step takes 0.069 ms when the program
+runs on the card's socket and 0.072 to 0.074 ms when it runs on the other one, managed or not. Of two
+programs that are started together the kernel puts more on the far socket, with HotDesk or without -
+that is the whole of the 2 %. Kept to the card's socket, a queued job takes the same as one alone.
+The checks of s08 compared a queued job with the range of three runs alone, anywhere on the machine:
+with these numbers chance alone fails them in 15 % (limit 5 %) and 28 % (limit 3 %) of the cases. The
+limits have stayed; the scenario now keeps every container to the card's socket and does five runs
+alone in turns with the others, and chance fails them in less than 0.1 % and about 1.5 %.
 
 Some numbers:
 

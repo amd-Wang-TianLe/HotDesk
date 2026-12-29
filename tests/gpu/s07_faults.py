@@ -6,6 +6,7 @@ a container HotDesk does not manage using a card, and a command entering with
 """
 import os
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -78,13 +79,36 @@ W5 = b.add("W5", "py", f3, seconds=30.0, at=0.5)         # same container, waiti
 W6 = b.add("W6", "asm", f2, seconds=2.0, at=1.0)         # another container, waiting behind both
 h = b.start()
 b.at(4.0)
+# Removing a container takes as long as its docker takes to stop it - ten seconds where the stop signal does not get through
+# (an AppArmor profile between docker and the container). What is HotDesk's doing begins when the process that has the card
+# has really gone, so that is where the clock starts.
+on_card = [p for c in b.status().get("cards", []) for j in c["jobs"] if "--label H3 " in j.get("label", "") + " " for p in j["pids"]]
+ended = []
+
+
+def follow(pids):
+    def there(p):
+        try:
+            with open(f"/proc/{p}/stat") as f:
+                return f.read().rsplit(")", 1)[1].split()[0] not in "ZX"
+        except OSError:
+            return False
+    while any(there(p) for p in pids):
+        time.sleep(0.01)
+    ended.append(time.time())
+
+
+th = threading.Thread(target=follow, args=(on_card,), daemon=True)
+th.start()
 t_rm = time.time()
 sh(["docker", "rm", "-f", f3])
+th.join(20)
 b.containers.remove(f3)
 b.wait(h)
 b.check_results([W6])
-b.check("D. 整个容器被删（里面一个任务在卡上、一个在等）：别的容器里等的任务接上", started_after(W6, t_rm, 3.0),
-        f"删容器之后 {W6.result['t_loop0'] - t_rm:.2f} 秒开始算" if W6.result else "")
+b.check("D. 整个容器被删（里面一个任务在卡上、一个在等）：占卡的进程真正结束以后，别的容器里等的任务马上接上",
+        bool(on_card) and bool(ended) and started_after(W6, ended[0], 3.0),
+        f"删容器的命令发出 {ended[0] - t_rm:.2f} 秒后占卡的进程结束，再过 {W6.result['t_loop0'] - ended[0]:.2f} 秒等的任务开始算" if W6.result and ended else f"占卡的进程 {on_card}")
 
 # E. the deciding half of the gatekeeper is restarted while one job is on the card and others wait
 H4 = b.add("H4", "hip", f1, seconds=9.0)
