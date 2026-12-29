@@ -2112,12 +2112,21 @@ class Daemon:
             return False
         for c in cards:
             self.off[(key, c)] = {"pids": set(self.policy.present[c][key].pids), "why": why, "t": now, "at": self.launched(key, c),
+                                  "still": self.still_so_far(key, c, now) if why == "owner" else 0.0,
                                   "also": {x: self.launched(key, x) for x in self.policy.jobs[key].cards if x not in cards} if why == "stuck" else {}}
         self.event("off", job=key, cards=[self.index_of[c] for c in cards], why=why, took_s=round(time.monotonic() - t, 4))
         return True
 
+    def still_so_far(self, key: tuple, card: int, now: float) -> float:
+        """For how long a guest that is about to be interrupted has got nowhere on this card. That counts when it goes on: a stuck guest
+        of a server that gets a request every minute would never be found out otherwise, and have the card in every pause. (Some seconds
+        less than it takes to be judged: it has to be like that still. And not for one that has been judged so already.)"""
+        t = self.tracks.get((key, card))
+        return min(t.still_for(now), max(0.0, self.cfg.stuck_s - STUCK_AGAIN_S)) if t is not None and t.waves and key not in self.was_stuck else 0.0
+
     def put_back(self, key: tuple, cards, now: float) -> None:
         """Let the job's work go on on these cards."""
+        before = {c: self.off[(key, c)].get("still", 0.0) for c in cards if (key, c) in self.off}
         t0 = [self.off.pop((key, c)) for c in list(cards) if (key, c) in self.off]
         still = {q for e in self.off.values() for q in e["pids"]}
         go = [q for q in dict.fromkeys(q for e in t0 for q in e["pids"]) if q in self.off_pids and q not in still]
@@ -2126,7 +2135,7 @@ class Daemon:
         took = round(time.monotonic() - t, 4)
         self.note_off()
         for c in cards:
-            self.tracks[(key, c)] = Track(now)
+            self.tracks[(key, c)] = Track(now, before.get(c, 0.0))
             if (key, c) in self.act:
                 self.act[(key, c)]["last"] = now
         self.run_again(key, cards, {q for q in go if q not in self.owed}, now)
@@ -2166,7 +2175,7 @@ class Daemon:
             pause.thaw(h)
             return False
         self.held.update(got)
-        self.paused[(key, card)] = {"pids": pids, "t": time.time()}
+        self.paused[(key, card)] = {"pids": pids, "t": time.time(), "still": self.still_so_far(key, card, time.monotonic())}
         self.event("paused", job=key, card=card, took_s=h.get("took_s", 0.0), frozen=h.get("frozen", True),
                    behind=[k for k, q in self.policy.present[card].items() if k != key and q.state == ACTIVE])
         return True
@@ -2178,7 +2187,7 @@ class Daemon:
         go = {q for q in h["pids"] if q in self.held and q not in still}
         pause.thaw({"groups": [self.held.pop(q) for q in sorted(go)]})
         self.event("unpaused", job=key, card=card, held_s=round(time.time() - h["t"], 2))
-        self.tracks[(key, card)] = Track(now)
+        self.tracks[(key, card)] = Track(now, h.get("still", 0.0))
         if (key, card) in self.act:
             self.act[(key, card)]["last"] = now
         self.run_again(key, [card], go, now)

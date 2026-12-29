@@ -760,6 +760,34 @@ d.policy.leave(W2, 4, None, clock[0])
 go(d, 2)
 check("nobody needs the card: the stuck guest is put back beside the idle server", on(d, 100) == {"server": LENT, "stuck": ACTIVE} and v.off == set(), str(on(d, 100)))
 
+# ---- a stuck guest of a server that gets a request again and again --------------------------------------------------------------
+for traced in (False, True):
+    d, v = machine()
+    S, X, W = job(d, "server", 60 * GB), job(d, "stuck", 5 * GB), job(d, "next", 20 * GB)
+    ask(d, S, 1, 100)
+    v.set(1, 100, mem=60 * GB)
+    ask(d, X, 2, 100)
+    go(d, 32)
+    v.set(2, 100, units=5, mem=5 * GB, w=9, r=5)
+    v.refuse = {2} if traced else set()                    # (a debugger on it: it is held, not taken off, when the server computes)
+    ask(d, W, 3, 100)
+    waited = 0
+    while 3 not in d.members and waited < 1200:            # a request every 75 s: its card is lent for 40 of them, never for a whole minute
+        for i in range(75):
+            if i < 5:
+                v.p[(1, 100)][0], v.p[(1, 100)][3] = 90 + i, v.p[(1, 100)][3] + 1
+            else:
+                v.p[(1, 100)][0], v.p[(1, 100)][4] = 0, v.p[(1, 100)][3]
+            if traced and 2 in v.frozen:
+                v.p[(2, 100)][0] = 5                       # (its kernel stays there)
+            if i == 60:
+                v.refuse = set()                           # (they leave now and then)
+            go(d, 1)
+            waited += 1
+        v.refuse = {2} if traced else set()
+    check("a stuck guest that is interrupted by its owner's requests is found out as well: the time without movement goes on counting" + (" (held, not off)" if traced else ""),
+          3 in d.members and waited <= (600 if traced else 300), f"{waited} s, {on(d, 100)}")      # (with a debugger on it most of the time it cannot be taken off)
+
 # ---- a stuck job whose card is wanted all the time ----------------------------------------------------------------------------
 d, v = machine()
 X = job(d, "stuck")

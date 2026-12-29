@@ -20,6 +20,8 @@ afterwards. Nothing is ended. The threshold is 12 s here instead of the default 
   H  not dead-locked, but a kernel that stays on its card and waits for its host to write requests into memory: it makes room like
      a stuck one, and answers every request at once all the same. A clock that the host runs in the same kind of memory
      does not bring it back for good
+  I  a dead-locked job on the card of a server that gets a request again and again: it never has the card for as long as the
+     threshold, and is found out all the same; the next one that waits has the card in the server's next pause
 """
 import json
 import os
@@ -215,6 +217,33 @@ woke = [e for e in of("moves_again", "RC") if "host" in e.get("how", "")]
 b.check("H. ... 主机还在同样的内存里走一个时钟：时钟只把它叫回来几次，之后不再理会；真写了活照样马上回来", len(f) == 2 and 1 <= len(o) and len(woke) <= 4 and right(RC) and f[1][1] < 2000.0 and V8.rc == 0,
         f"回话 {[ms for _t, ms in f]} 毫秒；让开 {len(o)} 次，叫回来 {len(woke)} 次；exit {RC.rc}")
 b.lap(expect_overlap=(("RK", "V7"), ("RC", "V8")), lingering=("RK", "RC"))
+# ---- I. a stuck guest of a server that computes again and again ----------------------------------------------------------------
+its = b.iters_for("py", 2.0)
+
+
+def owner(label, card, rounds, iters, *more):
+    j = b.add(label, "owner", c1, iters=iters * rounds, argv=["python3", "/hd/tests/progs/py_owner.py", "--label", label, "--device", str(card), "--mem-gb", "60", "--rounds", str(rounds),
+                                                            "--iters", str(iters), *more])
+    j.nproc = 1
+    return j
+
+
+errs += evs("error") + evs("off_failed")
+b.gate_start("--no-spread", "--stuck-s", str(STUCK), "--lend-after-s", "3")
+b.teach(("hip", c2), jobs=[owner(f"O{n}", 3 + n, 1, 100) for n in range(5)])
+OI = owner("OI", 1, 7, its, "--gap", "13")                      # (its card is lent for ten of these thirteen seconds: less than the threshold)
+XI = stuck("XI", 1, release=600, at=5.0)
+VI = b.add("VI", "hip", c2, seconds=3.0, device=1, at=14.0)
+h = b.start([OI, XI, VI])
+b.wait_for(lambda: bool(VI.result) or OI.rc is not None, 150, 0.2)
+b.kill_in(c1, "XI", "KILL")
+b.wait(h, 150)
+b.check_results([VI])
+o = of("off", "XI")
+b.check("I. 卡死的借着一个服务的卡，服务隔一会儿就来一次活、每次都打断它：照样认得出来，等的任务在服务下一次歇着时就上了卡", bool(VI.result) and bool(OI.result) and VI.result["t_loop0"] < OI.result["rounds"][4]["t0"]
+        and any(e["why"] == "stuck" for e in o) and any(e["why"] == "owner" for e in o) and OI.rc == 0,
+        f"来了 {VI.result['t_loop0'] - VI.t_launch:.0f} 秒后开始算；它被主人打断 {sum(e['why'] == 'owner' for e in o)} 次，为它卡死停下 {sum(e['why'] == 'stuck' for e in o)} 次；服务 exit {OI.rc}" if VI.result else f"没有等到；{o}")
+b.lap(expect_overlap=(("OI", "XI"), ("OI", "VI"), ("VI", "XI")), lingering=("XI",))
 # ---- G. a debugger on a job that is off; the daemon is told to end twice ----------------------------------------------------
 ATTACH = "import sys, time; from hotdesk import gpupause as g; print(g._libc.ptrace(g.PTRACE_SEIZE, int(sys.argv[1]), None, None), flush=True); time.sleep(float(sys.argv[2]))"
 

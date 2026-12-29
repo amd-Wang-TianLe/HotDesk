@@ -210,8 +210,9 @@ class Shared:
 class Track:
     """One job on one card. look() once a second."""
 
-    def __init__(self, now: float):
+    def __init__(self, now: float, before: float = 0.0):
         self.moved = now                              # when something last moved
+        self.before = before                          # for so long nothing had moved when it was interrupted (that counts, if it is like that again)
         self.seen = None                              # the readings of the last look
         self.waves = False                            # it has something on the card right now
         self.looks = 0
@@ -222,7 +223,9 @@ class Track:
         self.looks += 1
         sig = (positions, units, copied, memory)
         self.waves = units > 0 or any(w != r for w, r in positions)
-        if self.seen is None or sig != self.seen or (traffic > 0 and self.waves):      # (with nothing on the card it is somebody else's
+        if self.seen is None:
+            self.moved = now - (self.before if self.waves else 0.0)
+        elif sig != self.seen or (traffic > 0 and self.waves):      # (with nothing on the card it is somebody else's
             self.moved = now                          # traffic: a borrower's, or the driver clearing what one has left)
         self.seen = sig
 
