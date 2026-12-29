@@ -4,7 +4,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-from hotdesk.policy import LENT, Policy  # noqa: E402
+from hotdesk.policy import ACTIVE, LENT, Policy  # noqa: E402
 
 ok = True
 
@@ -198,5 +198,153 @@ p.request(B, 20, 0, 970.0)
 p.kept = {}                                              # the job it was kept for did not come in time
 check("a card that is no longer kept goes to whoever waits for it", [x[:3] for x in p.poll(971.5)] == [(B, 20, 0)])
 
+# ---- the processes of one job get their first cards together or not at all ------------------------------------------
+p = P()
+check("the first of four processes comes: nothing yet, its three companions are on their way", p.request(A, 11, 0, 0.0, others=3) is False)
+check("... also not when the machine is empty and it is asked again a moment later", p.poll(0.02) == [])
+p.request(A, 12, 1, 0.05)
+p.request(A, 13, 2, 0.05)
+check("three are here: the fourth is still waited for", p.poll(0.06) == [])
+p.request(A, 14, 3, 0.07)
+check("the fourth is here: all four go ahead at once", sorted(x[:3] for x in p.poll(0.08)) == [(A, 11, 0), (A, 12, 1), (A, 13, 2), (A, 14, 3)])
+
+p = P()
+p.request(B, 21, 2, 0.0)                                  # somebody is on card 2
+for n, c in ((11, 0), (12, 1), (13, 2), (14, 3)):
+    p.request(A, n, c, 10.0, others=3)
+check("one of the four cards is taken: the job gets none of the other three either", p.poll(10.1) == [] and not p.jobs[A].cards)
+check("... however long it takes", p.poll(1000.0) == [])
+p.leave(B, 21, None, 1001.0)
+check("... and all four the moment that card is free", len(p.poll(1001.0)) == 4)
+
+p = P()
+p.request(A, 11, 0, 0.0, others=7)                        # counted too many: a pool of eight, of which two use a card
+p.request(A, 12, 1, 0.1)
+check("companions that never come are waited for one second after the last one that did", p.poll(1.0) == [] and len(p.poll(1.15)) == 2)
+p = P()
+for n in range(8):
+    p.request(A, 10 + n, n % 2, 0.4 * n, others=30)
+check("... and three seconds after the first one at the most", p.poll(2.9) == [] and len(p.poll(3.05)) >= 2)
+p = P()
+check("a job of one process does not wait for anybody", p.request(A, 11, 0, 0.0) is True)
+check("... and the further card it asks for later is given as before", p.request(A, 11, 1, 5.0) is True)
+
+# a card that such a job waits for is not left empty meanwhile - if that does not delay the job
+usual = {B: 60.0, C: 5.0}
+D = ("d", "s", 4)
+p = P()
+p.usual, p.typical = usual.get, lambda: 30.0
+p.request(B, 21, 2, 0.0)                                  # B keeps its card 60 s, as a rule
+for n, c in ((11, 0), (12, 1), (13, 2)):
+    p.request(A, n, c, 10.0, others=2)
+p.poll(11.0)
+check("a short job (5 s) may use a card the older job waits for: the older one's last card is not free for 49 s", p.request(C, 31, 0, 11.0) is True)
+p.leave(C, 31, None, 16.0)
+check("a job that would take longer than the ten seconds that are left may not", p.request(D, 41, 1, 50.0) is False)
+p.leave(B, 21, None, 60.0)
+check("... and the older job has its three cards when the last one is free", sorted(x[2] for x in p.poll(60.0) if x[0] == A) == [0, 1, 2])
+
+# ---- cards whose idle owner leaves no room for somebody ------------------------------------------------------------------
+S, B, J, K, M, N = (("c", x) for x in ("server", "guest", "new", "fits", "short", "other"))
+p = Policy([1, 2, 3])
+p.room = lambda k, c: k not in (J, ("c", "new2"), ("c", "new3"))      # nobody knows how much memory these want
+p.request(S, 11, 1, 0.0)
+p.set_state(S, 1, LENT)
+check("a guest is let on beside an idle owner", p.request(B, 12, 1, 10.0) is True)
+use = {B: 95.0, M: 5.0}.get
+p.usual = lambda k: use(k)
+check("the card is free soon for somebody who fits beside the owner", p.free_in(1, K, 100.0, use) == 5.0, str(p.free_in(1, K, 100.0, use)))
+check("... for one who does not only when the owner has left: as long again as it has been there", p.free_in(1, J, 100.0, use) == 100.0, str(p.free_in(1, J, 100.0, use)))
+p.leave(B, 12, None, 101.0)
+check("one that does not fit waits", p.request(J, 13, 1, 102.0) is False and not p.poll(103.0))
+check("... and keeps the card from nobody who does", p.request(K, 14, 1, 104.0) is True)
+p.leave(K, 14, None, 105.0)
+J2, J3 = ("c", "new2"), ("c", "new3")
+p.request(J2, 21, 1, 106.0, others=1), p.request(J2, 22, 2, 106.0, others=1)
+p.poll(108.0)
+check("one that waits for that card and a free one together does not keep the free one from a short job", p.request(M, 15, 2, 109.0) is True, str(p.snapshot(109.0)["jobs"]))
+p.leave(M, 15, None, 110.0), p.drop_request(J2, 21), p.drop_request(J2, 22), p.drop_request(J, 13)
+check("(one that has a card and waits for that one)", p.request(J3, 31, 2, 111.0) is True and p.request(J3, 31, 1, 112.0) is False)
+check("... keeps no newcomer from other cards", p.request(N, 16, 3, 120.0) is True)
+
+# ---- a card used from outside: nobody knows for how long -----------------------------------------------------------------
+p = Policy([1, 2, 3])
+p.usual = lambda k: use(k)
+p.set_external({3}, 50.0)
+p.set_external({3}, 60.0)
+check("a card used from outside is taken to be used as long again as it has been", p.free_in(3, J, 80.0) == 30.0, str(p.free_in(3, J, 80.0)))
+for i, c in enumerate((1, 2, 3)):
+    p.request(J, 40 + i, c, 80.0, others=2)
+p.poll(82.0)
+check("a job that needs that card as well has none of the others, and they are used meanwhile by those who are done soon",
+      not p.jobs[J].cards and p.request(M, 50, 1, 83.0) is True, str(p.snapshot(83.0)["jobs"]))
+
+# ---- a further process of a job whose work is off its card ---------------------------------------------------------------
+p = Policy([1, 2])
+p.request(B, 1, 1, 0.0)
+p.halted = lambda k, c, pid: k == B and pid != 1
+check("it waits, for its own job and for no card", p.request(B, 2, 1, 1.0) is False and p.waits_for(p.jobs[B]) == set() and p.request(B, 1, 1, 1.0) is True)
+check("... nobody stands back for it", not p.holds_back(p.jobs[B], 9.0) and p.request(N, 3, 2, 9.0) is True)
+p.halted = lambda k, c, pid: False
+check("... and is let on when that one goes on", [(x[0], x[1]) for x in p.poll(10.0)] == [(B, 2)])
+
+# ---- a stuck job is to get its cards back, all at once ---------------------------------------------------------------------
+X, L = ("c", "stuck"), ("c", "long")
+p = Policy([1, 2])
+use = {M: 5.0, N: 900.0}.get
+p.usual = lambda k: use(k)
+for i, c in enumerate((1, 2)):
+    p.request(X, 60 + i, c, 0.0)
+    p.set_state(X, c, LENT)
+p.request(L, 70, 1, 1.0)
+p.due.update({1: X, 2: X})
+check("while one of its cards is used the other one goes to somebody who is done before that", p.request(M, 71, 2, 100.0) is True)
+p.leave(M, 71, None, 105.0)
+check("... not to one who is not", p.request(N, 72, 2, 106.0) is False)
+p.leave(L, 70, None, 107.0)
+check("... and when nobody uses any of them they are kept for it", p.request(M, 73, 2, 108.0) is False)
+p.due.clear()
+check("... until it has had them", {x[0] for x in p.poll(109.0)} == {N})
+# ... the stuck job's own memory is on them already: that is no reason to say it does not fit there
+p = Policy([1, 2])
+use = {M: 5.0, N: 900.0}.get
+p.usual = lambda k: use(k)
+p.room = lambda k, c: k != X
+p.request(S, 80, 1, 0.0)
+p.set_state(S, 1, LENT)
+p.room = lambda k, c: True
+p.request(X, 81, 1, 10.0), p.request(X, 82, 2, 10.0)
+p.room = lambda k, c: k != X                               # (its memory is there: beside that as much again would not fit)
+p.set_state(X, 1, LENT), p.set_state(X, 2, LENT)
+p.due.update({1: X, 2: X})
+check("a stuck job beside an idle server: its cards are kept for it, the hours the server has been there do not count", p.request(N, 83, 1, 5000.0) is False and p.request(M, 84, 2, 5000.0) is False)
+
+# ... and somebody who has to leave such a card alone keeps nobody else from it, nor from any other
+p = Policy([1, 2, 3, 4])
+use = {M: 5.0, N: 900.0}.get
+p.usual = lambda k: use(k)
+for i, c in enumerate((1, 2)):
+    p.request(X, 90 + i, c, 0.0)
+    p.set_state(X, c, LENT)
+p.request(L, 92, 2, 1.0)                                    # computes on one of its cards, for long
+p.request(N, 93, 3, 1.0)                                    # has a card, and wants the other one of them for longer than that
+p.due.update({1: X, 2: X})
+check("(it has to wait: it would not be done before the stuck job gets its cards)", p.request(N, 94, 1, 60.0) is False and not p.poll(61.0))
+check("a short job may use that card meanwhile", p.request(M, 95, 1, 62.0) is True, str(p.snapshot(62.0)["jobs"]))
+check("... and a newcomer a card that has nothing to do with it", p.request(K, 96, 4, 63.0) is True)
+
+# ---- two jobs that wait for each other's cards: a process that waits for its own job is not one of them ------------------
+p = Policy([1, 2], deadlock_s=3.0)
+O, G = ("c", "owner"), ("c", "borrower")
+p.request(O, 1, 1, 0.0)
+p.set_state(O, 1, LENT)
+p.request(G, 2, 1, 1.0), p.request(G, 3, 2, 1.0)
+p.set_state(G, 1, LENT)
+p.set_state(O, 1, ACTIVE)                                   # the owner is back, the borrower is off that card
+p.halted = lambda k, c, pid: k == G and c == 1
+p.request(G, 4, 1, 2.0)                                     # another process of the borrower wants to go there
+p.request(O, 5, 2, 2.0)                                     # and the owner wants the borrower's other card
+p.poll(3.0)
+check("nobody is let onto a card on which the other one computes to resolve that", p.poll(20.0) == [] and not p.present[1][O].shared and not p.present[1][G].shared)
 print("ALL OK" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)

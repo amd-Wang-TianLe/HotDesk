@@ -53,5 +53,28 @@ check("entries of a process that is gone are dropped", n == 3 and not any(k[0] =
 check("entries of a live process, the list itself and the card files stay",
       ("p", me) in v.by_key and ("p", me + "/vram_1") in v.by_key and ("p", "") in v.by_key and ("g", 0, "gpu_id") in v.by_key)
 check("their counters went with them", len(v.nlookup) == 4)
+# the file that says what a container's commands wait for: there when it is asked for by name, not in the listing
+v = view()
+v.note, v.requests, v.sh, v.tid_cache = "python3 t.py\n    waits 0m05s for 1 free card\n", 0, None, {}
+v._inode(("p", ""))
+
+
+def ask(op, node, body=b""):
+    return v.handle(viewfs.IN_HDR.pack(viewfs.IN_HDR.size + len(body), op, 7, node, 0, 0, me_, 0, 0) + body)
+
+
+me_ = os.getpid()
+_u, err, out = ask(viewfs.LOOKUP, 2, viewfs.NOTE.encode() + b"\0")
+ino = viewfs.ENTRY_HEAD.unpack_from(out)[0] if not err else 0
+mode = viewfs.ATTR.unpack_from(out, viewfs.ENTRY_HEAD.size)[9] if not err else 0
+read = ask(viewfs.READ, ino, viewfs.READ_IN.pack(0, 0, 4096, 0, 0, 0, 0))
+check("it can be looked up and read", err == 0 and mode == 0o100444 and read[2].decode() == v.note, str((err, oct(mode), read)))
+v.note = "something else\n"
+check("... what it says is what was told last", ask(viewfs.READ, ino, viewfs.READ_IN.pack(0, 0, 4096, 0, 0, 0, 0))[2] == b"something else\n")
+real, viewfs.KFD_PROC = viewfs.KFD_PROC, "/proc"
+check("... it is not in the list of processes", viewfs.NOTE not in v._children(("p", ""), me_))
+v.purge_gone()
+viewfs.KFD_PROC = real
+check("... and stays when entries of processes that are gone are dropped", ("note",) in v.by_key)
 print("ALL OK" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)

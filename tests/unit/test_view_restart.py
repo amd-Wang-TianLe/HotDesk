@@ -65,7 +65,7 @@ def daemon(mount_works=True):
     d.event = lambda ev, **kw: d.log.append((ev, kw))
     d.watchdog = types.SimpleNamespace(caught=lambda what: d.log.append(("caught", what)))
     d.front = types.SimpleNamespace(info={1: {"pid": ME, "container": C}})
-    d.recog = types.SimpleNamespace(r=types.SimpleNamespace(tgid=lambda tid: tid))
+    d.recog = types.SimpleNamespace(r=types.SimpleNamespace(tgid=lambda tid: tid, environ=lambda pid, name: None))
     job = types.SimpleNamespace(key=(C, "s", 1), container=C)
     d.job_of = lambda pid: job
     order = {"order": [7, 0, 1, 2, 4, 5, 6, 3], "pids": set()}

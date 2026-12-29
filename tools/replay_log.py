@@ -182,8 +182,11 @@ def simulate(strs, wait=60.0, age=0.0, ask="known", head=True, keep=None, promis
     d.cfg = Config(start_wait_s=wait, start_age_s=age, promise_s=promise)
     d.cards = [{"gpu_id": 100 + i, "index": i} for i in range(CARDS)]
     d.index_of = {100 + i: i for i in range(CARDS)}
+    d.vram_total = {}                                       # (nobody shares a card in here)
     d.ev_file = types.SimpleNamespace(write=lambda line: None)
     d.policy = Policy([100 + i for i in range(CARDS)], 1.0, 3.0, log=d.event)
+    d.first = {}
+    d.lending_books()
     d.orders, d.starts, d.kinds, d.leads, d.cmds, d.demand, d.jobinfo, d.jobagent = {}, [], {}, {}, {}, {}, {}, {}
     d.recent, d.usual, d.took, d.act, d.drain, d.paused, d.job_max, d.took_kind = [], {}, {}, {}, {}, {}, {}, {}
     d.quiet_s, d.kinds_dirty, d.t_starts, d.t_start_valid, d.t_kinds, d.t_viewer = 60.0, False, 0.0, 0.0, 0.0, clock.now
@@ -191,7 +194,7 @@ def simulate(strs, wait=60.0, age=0.0, ask="known", head=True, keep=None, promis
     d.view = types.SimpleNamespace(sock=object(), call=lambda msg, timeout=None: {"mounted": True}, peer_gone=lambda: False)
     d.viewed, d.rt_pids, d.cards_dirty, d.last_est, d.lay, d.unlay, d.reading = set(), {}, False, None, {}, {}, {}
     d.rt_held, d.rt_again, d.view_ns = {}, set(), {}
-    d.recog = types.SimpleNamespace(r=types.SimpleNamespace(tgid=lambda tid: tid))
+    d.recog = types.SimpleNamespace(r=types.SimpleNamespace(tgid=lambda tid: tid, environ=lambda pid, name: None))
     d.by_pid, d.looks, d.stats, d.let_go, d.hidden, d.aborts = {}, {}, {"errors": 0}, {}, {}, {}
     d.count_ok = {} if COUNTS[0] else _Forgets()          # "counting was right last time": only from logs that recorded a count
     d.job_of = lambda pid: d.by_pid.get(pid)
@@ -278,7 +281,8 @@ def simulate(strs, wait=60.0, age=0.0, ask="known", head=True, keep=None, promis
             e["want"], e["t_gate"] = [100 + i for i in order[:e["x"]["k"]]], now
             d.mark_kept(now)
             for n, g in enumerate(e["want"]):
-                if d.policy.request(e["key"], who * 100 + n, g, now, e["x"]["label"], d.demand.get((e["x"]["container"], d.by_pid[who].sig), 0)):
+                if d.policy.request(e["key"], who * 100 + n, g, now, e["x"]["label"], d.demand.get((e["x"]["container"], d.by_pid[who].sig), 0),
+                                    len(e["want"]) - 1):  # (its processes come within a moment of each other)
                     granted(e, g, now)
         elif kind == "done":
             e = state[who]

@@ -26,12 +26,12 @@ def check(name, cond, detail=""):
 
 class Present:
     def __init__(self, state):
-        self.state = state
+        self.state, self.shared, self.pids = state, False, set()
 
 
 class Job:
     def __init__(self, cards):
-        self.cards = set(cards)
+        self.cards, self.parked, self.order = set(cards), {}, 0
 
 
 class Books:
@@ -46,15 +46,29 @@ class Books:
     def assembling(self, j, now):                        # (nobody is in the middle of taking its cards)
         return False
 
+    def may_slip(self, j, older, now):                   # (nor waits for several at once)
+        return False
+
+    def waits_for(self, j):
+        return {r.card for r in j.parked.values()}
+
+    def fits(self, key, card):
+        return True
+
+    def is_due(self, key, card, now):
+        return False
+
 
 def daemon(promise_s, n=4):
     d = object.__new__(Daemon)                           # the ordering rule only: no devices, no sockets
     d.cfg = Config(promise_s=promise_s)
     d.cards = [{"gpu_id": 100 + i} for i in range(n)]
     d.index_of = {100 + i: i for i in range(n)}
+    d.vram_total = {}
     d.policy = Books(n)
-    d.drain, d.orders, d.act, d.quiet_s = {}, {}, {}, 5.0
-    d.recent, d.usual, d.jobinfo, d.took_kind = [], {}, {}, {}
+    d.drain, d.orders, d.act, d.quiet_s, d.first = {}, {}, {}, 5.0, {}
+    d.lending_books()
+    d.recent, d.usual, d.jobinfo, d.took_kind, d.starts = [], {}, {}, {}, []
     return d
 
 

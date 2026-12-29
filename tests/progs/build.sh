@@ -19,6 +19,7 @@ if [ -z "$ARCH" ]; then
 fi
 echo "compile target: $ARCH"
 hipcc --offload-arch=$ARCH -O2 -o "$OUT/hip_lcg" "$SRC/hip_lcg.cpp"                     # kind "HIP"
+hipcc --offload-arch=$ARCH -O2 -o "$OUT/hip_stuck" "$SRC/hip_stuck.cpp"                 # one launch that waits for ever, or computes for long
 hipcc --offload-arch=$ARCH -O2 -o "$OUT/co_loader" "$SRC/co_loader.cpp"                 # loader for ready-made kernel binaries
 hipcc --offload-arch=$ARCH -O2 -o "$OUT/hip_query" "$SRC/hip_query.cpp"                 # asks about the cards, never computes
 # kind "assembly": the kernel as an assembly source file -> assembler -> linker -> code object

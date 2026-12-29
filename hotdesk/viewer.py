@@ -14,6 +14,7 @@ Messages (one JSON object per packet, answered with one JSON object):
     {"op": "cards", "on": {"<gpu id>": ["<agent>", ...]}, "external": [<gpu id>, ...],
      "pids": {"<pid>": "<agent>"}}                                                       who is on which card now
     {"op": "config", "harness": ["<regex>", ...]}                                        extra agent programs
+    {"op": "notes", "notes": {"<container>": "<text>"}}                                  what its commands wait for (viewfs.NOTE)
     {"op": "unmount", "container": "<id>"}        {"op": "status"}        {"op": "views"}
 """
 from __future__ import annotations
@@ -28,14 +29,14 @@ import time
 from .devices import amd_kfd as kfd
 from .jobs import Recognizer, name_of
 from .looks import IdleLooks
-from .selfcheck import Watch
-from .viewfs import NODES, Topology, View, _read
+from .selfcheck import Watch, when_told_to_end
+from .viewfs import NOBODY, NODES, Topology, View, _read
 
 
 def cgroup_dir(pid: int) -> str:
     """Directory of the process's cgroup (v2, or the v1 devices hierarchy)."""
     try:
-        lines = open(f"/proc/{pid}/cgroup").read().splitlines()
+        lines = open(f"/proc/{pid}/cgroup", errors="replace").read().splitlines()
     except OSError:
         return ""
     for line in lines:
@@ -57,6 +58,7 @@ class Viewer:
         self.orders: dict = {}
         self.default = default_order
         self.views: dict[str, View] = {}
+        self.notes: dict = {}
         self.by_fd: dict[int, str] = {}
         self.poll = select.poll()
         os.makedirs(os.path.dirname(sock_path), exist_ok=True)
@@ -194,6 +196,7 @@ class Viewer:
         if not os.path.exists(f"/proc/{pid}/ns/mnt"):
             return {"ok": False, "why": "no such process"}
         v = View(self.topo, self.orders, self.hidden_for(pid), shared=self)
+        v.note = self.notes.get(container, NOBODY)
         helper = v.mount(pid)
         self.poll.register(v.fd, select.POLLIN)
         self.by_fd[v.fd] = container
@@ -237,7 +240,7 @@ class Viewer:
             for p in os.listdir("/proc"):
                 if p.isdigit():
                     try:
-                        if container in open(f"/proc/{p}/cgroup").read():
+                        if container in open(f"/proc/{p}/cgroup", errors="replace").read():
                             pid = int(p)
                             break
                     except OSError:
@@ -275,6 +278,11 @@ class Viewer:
                     self.looks.left(n, time.monotonic())
             self.occ = {"on": on, "external": ext}
             self.pid_agent = {int(p): a for p, a in m.get("pids", {}).items()}
+            return {"ok": True}
+        if op == "notes":
+            self.notes = {str(c): str(t) for c, t in m.get("notes", {}).items()}
+            for c, v in self.views.items():
+                v.note = self.notes.get(c, NOBODY)
             return {"ok": True}
         if op == "config":
             self.recog = Recognizer(extra_regex=tuple(m.get("harness", [])))
@@ -375,8 +383,7 @@ class Viewer:
             tracemalloc.start(1)
         def end(*_):                                # (leaving is set at once: the daemon's next ping must hear it)
             self.stop = self.leaving = True
-        signal.signal(signal.SIGTERM, end)
-        signal.signal(signal.SIGINT, end)
+        when_told_to_end(end)
         t_sweep = time.monotonic()
         while not self.stop:
             self.watch.alive()                      # (a loop that stands still prints where, see selfcheck.py)

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""The lending rule once with the real default threshold (10 minutes): a job that holds its card
-and does nothing for 10 minutes has the card lent to a waiting job. Takes about 12 minutes."""
+"""The older lending rule once with the real default threshold (10 minutes): a job that holds its card
+and does nothing for 10 minutes has the card lent to a waiting job, whoever that is. Takes about 12 minutes. (The
+other rule, 30 seconds for a job that fits, is switched off here: that one is s17_lend.)"""
 import os
 import sys
 
@@ -8,7 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lib import Bench  # noqa: E402
 
 b = Bench("s06_long", "长期占卡：按真实的 10 分钟门槛跑一次")
-b.gate_start("--no-spread")                               # default threshold: 600 s
+b.gate_start("--no-spread", "--lend-after-s", "0")        # default threshold of the older rule: 600 s
 c1, c2 = b.container("l1"), b.container("l2")
 b.referee_start()
 H = b.add("H10", "py", c1, iters=b.iters_for("py", 2.0), device=0, extra=["--hold", "690"])

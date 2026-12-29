@@ -194,5 +194,27 @@ finally:
     kid.kill()
     kid.wait()
 
+# ---- how many cards a command says it uses, in its own arguments -------------------------------------------------
+from hotdesk.jobs import cards_said, memory_said  # noqa: E402
+for argv, want in ((["serve", "m", "--tensor-parallel-size", "8", "--port", "1"], 8), (["serve", "m", "--tp=4"], 4), (["serve", "-tp", "2"], 2),
+                   (["python3", "-m", "srv", "--tp-size", "4", "--dp-size", "2"], 8), (["serve", "--tensor-parallel-size=2", "--pipeline-parallel-size=2"], 4),
+                   (["python3", "-m", "torch.distributed.run", "--nproc-per-node=4", "t.py", "--tp", "4"], 4), (["torchrun", "--nproc_per_node", "2", "t.py"], 2),
+                   (["torchrun", "--nproc-per-node", "gpu", "t.py"], None), (["serve", "--tp", "4", "--tp", "8"], 8),
+                   (["python3", "t.py", "--tp", "0.5"], None), (["python3", "t.py", "--tp"], None), (["python3", "t.py", "--dp", "4"], None),
+                   (["python3", "t.py", "--tpot", "4"], None), (["bash", "-c", "serve --tp 8"], None), ([], None)):
+    ok &= check(f"cards a command says it uses: {' '.join(argv)[:70]!r} -> {want}", cards_said(argv) == want)
+for argv, want in ((["python3", "/usr/local/bin/vllm", "serve", "/m", "--gpu-memory-utilization", "0.2"], 0.2), (["vllm", "serve", "/m", "--gpu-memory-utilization=0.85"], 0.85),
+                   (["serve", "/m"], None), (["python3", "-m", "srv", "--mem-fraction-static", "0.82", "--tp", "4"], 0.82),
+                   (["python3", "srv.py", "--tp", "8"], 0.9), (["python3", "srv.py", "--tensor-parallel-size=2"], 0.9), (["torchrun", "--nproc-per-node", "4", "t.py"], None),
+                   (["serve", "/m", "--gpu-memory-utilization", "lots"], None), (["serve", "/m", "--gpu-memory-utilization", "7"], None), (["serve", "/m", "--gpu-memory-utilization"], None), ([], None)):
+    ok &= check(f"share of a card's memory a command says it takes: {' '.join(argv)[:70]!r} -> {want}", memory_said(argv) == want)
+
+# ---- which container a process is in, from the path of its cgroup ---------------------------------------------------
+from hotdesk.jobs import container_of  # noqa: E402
+A, B = "a" * 64, "b" * 64
+for path, want in ((f"/system.slice/docker-{A}.scope", A), (f"/docker/{A}/docker/{B}", A), (f"/kubepods/besteffort/pod1/{A}", A), (f"/machine.slice/libpod-{A}.scope/container", A),
+                   (f"/of-my-own/{A}", A), (f"/kubepods.slice/kubepods-pod1.slice/crio-{A}.scope", A), ("/user.slice/user-1000.slice/session-3.scope", ""), ("/", "")):
+    ok &= check(f"the container of a process in {path.replace(A, '<id>').replace(B, '<id2>')}", container_of(f"0::{path}\n") == want)
+
 print("ALL OK" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)

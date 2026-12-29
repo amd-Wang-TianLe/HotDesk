@@ -12,6 +12,8 @@ time limit does not run while it waits.
   C  a command of three 4-card tests (tests/progs/hold_block.sh) starts four holders once its first test is on
      the cards: a 4-card job that waits at its start does not get the cards in the pauses between the tests
   D  the same without holders: the waiting job takes the cards in the first pause
+  R  the daemon is replaced while a ticket has its cards and nothing runs on them yet (its sleepers only hold memory there): the
+     next daemon knows whose they are
 """
 import os
 import sys
@@ -132,6 +134,27 @@ for part, holders in (("C", True), ("D", False)):
         b.check("D. 不起占位进程时：第一个测试一结束，在门口等着的那个四卡任务就拿到这四张卡，这条命令的第二个测试要等它跑完",
                 all(len(t[n]) == 4 for n in t) and len(spans(K)) == 4 and ends[1] - 0.05 < k_start < starts[2] and starts[2] > k_end - 0.05,
                 f"另一个任务在第一个测试结束后 {k_start - ends[1]:.1f} 秒开始算；第二个测试在它结束后 {starts[2] - k_end:.1f} 秒才开始")
+# ---- R. another daemon while a ticket's sleepers have the cards -----------------------------------------------------------
+itsr = b.iters_for("hip", 4.0)
+lane = launcher("LR", "bin", "0,1,2,3", 45.0, c1)
+R = b.add("R", "hip", c2, iters=itsr, at=1.0, env={"HD_TICKET_LABEL": "R"},
+          argv=["bash", "/hd/tools/ticket/hd_ticket.sh", "4", "--", "bash", "-c",
+                f"sleep 12; exec python3 /hd/tests/progs/launcher.py --label R --kind hip --cards 0,1,2,3 --iters {itsr}"])
+R.nproc = 4
+K = launcher("KR", "asm", "0,1,2,3", 3.0, c3, at=12.0)
+h = b.start([lane, R, K])
+have = b.wait_for(lambda: len(b.occupied()) == 8, 40)
+b.gate_start("--start-wait-s", str(CAP), keep_events=True)
+time.sleep(1.0)
+still = sorted(i for i, labs in b.occupied().items() if "R" in {x.split(".")[0] for x in labs})
+b.wait(h, 240)
+b.check_results([lane, R, K])
+b.lap()
+r_end, k_start = max((x[1] for x in spans(R)), default=0.0), min((x[0] for x in spans(K)), default=0.0)
+b.check("R. 排队票占着四张卡、真正的任务还没开始时换掉决策进程：新的认得这四张卡是它的，在等的四卡任务没有插进来",
+        have and len(still) == 4 and b.cards_used("R") == still and len(spans(R)) == 4 and k_start > min(r_end, max(x[1] for x in spans(lane))) - 0.05,
+        f"新的起来以后它占着 {still}，任务就在这几张上算；等着的任务在它算完 {k_start - r_end:.1f} 秒后才开始")
+
 st = b.status()
 b.check("结束后没有任务在卡上、没有任务在等", not any(c["jobs"] for c in st.get("cards", [])) and not st.get("starting") and not [j for j in st.get("jobs", []) if j.get("waiting_for")],
         str([(c["index"], len(c["jobs"])) for c in st.get("cards", []) if c["jobs"]]))

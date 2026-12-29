@@ -95,13 +95,14 @@ check("a job on a card: the 12 characters of the container id as before, the nam
 check("a job waiting for a card: the same", "[bbbbbbbbbbbb] (second-box) python3 /work/one.py" in text, text)
 check("a job whose container's name is not known is shown as before", "[aaaaaaaaaaaa] bash /tmp/hd_ticket.sh 4 -- x" in text, text)
 check("no note about several programs for a job the daemon counted as one", "note:" not in text, text)
-job["programs"] = 2
+job["programs"], st["can_take_off"] = 2, False
 with open(os.path.join(state, "status.json"), "w") as f:
     json.dump(st, f)
 out = io.StringIO()
 with contextlib.redirect_stdout(out):
     cli.cmd_status(types.SimpleNamespace(state_dir=state, json=False))
 check("the note is still there for a job with two different programs on a card", "note: card 0 has 2 different programs of ONE job" in out.getvalue())
+check("a machine where a job's work cannot be taken off its cards says so", "cannot be taken off its cards" in out.getvalue() and "cannot be taken off" not in text)
 
 print("ALL OK" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)

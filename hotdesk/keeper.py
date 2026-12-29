@@ -24,15 +24,16 @@ from __future__ import annotations
 import json
 import os
 import select
-import signal
 import socket
 import sys
 import time
 
 from . import listener, seccomp
-from .selfcheck import Watch
+from .selfcheck import Watch, when_told_to_end
 
 MAX_MSG = 1 << 16
+SPIN_S = 0.0005            # calls come in bursts (a server that loads its weights makes thousands): for so long after one we look for the
+                           # next without going to sleep. Falling asleep and being woken takes longer than the call itself
 
 
 class Keeper:
@@ -54,7 +55,7 @@ class Keeper:
         self.calls: dict[tuple, dict] = {}          # (serial, id) -> message, in arrival order
         self.serial = int(time.time() * 1000) << 10  # never the same numbers as an earlier keeper's
         self.daemon: socket.socket | None = None
-        self.t_prune = 0.0
+        self.t_prune = self.t_call = 0.0
 
     # ---- talking to the daemon -------------------------------------------------------------
     def _send(self, msg: dict, fds=()) -> None:
@@ -135,6 +136,7 @@ class Keeper:
                "ip": n.ip, "args": list(n.args), "t": time.time()}
         self.calls[(serial, n.id)] = msg
         self._send(msg)
+        self.t_call = time.monotonic()
 
     def _gone(self, fd: int) -> None:
         serial = self.by_fd.pop(fd, None)
@@ -158,12 +160,11 @@ class Keeper:
                 del self.calls[(serial, nid)]
 
     def run(self) -> None:
-        signal.signal(signal.SIGINT, lambda *_: sys.exit(0))       # Ctrl-C on `hotdesk up` reaches every process: end quietly
-        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+        when_told_to_end(lambda *_: sys.exit(0))         # quietly
         watch = Watch("keeper")
         while True:
             watch.alive()                                # (a loop that stands still prints where, see selfcheck.py)
-            for fd, ev in self.poll.poll(500):
+            for fd, ev in self.poll.poll(0 if time.monotonic() - self.t_call < SPIN_S else 500):
                 try:
                     if fd == self.srv.fileno():
                         self._handover()

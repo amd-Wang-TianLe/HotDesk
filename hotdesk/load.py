@@ -83,6 +83,7 @@ def summarize(events, status: dict | None, now: float, window_s: float) -> dict:
     parked: dict = {}                                # job -> [(from, to)]: a process of it stood at the gate
     lent: dict = {}                                  # (job, card) -> [(from, to)]: on the card, but the card was lent on
     lent_since: dict = {}
+    off_since: dict = {}                             # job that borrowed a card -> since when its work is off it (the owner computes)
     came: set = set()                                # jobs that asked for a card in the window
     whose: dict = {}                                 # job -> agent
     cards = set()
@@ -95,6 +96,10 @@ def summarize(events, status: dict | None, now: float, window_s: float) -> dict:
             lent_since[(job, card)] = t
         elif ev in ("returned", "card_free") and (job, card) in lent_since:
             lent.setdefault((job, card), []).append(clip(lent_since.pop((job, card)), t))
+        if ev == "off" and e.get("why") == "owner":
+            off_since.setdefault(job, t)
+        elif ev in ("back", "job_done") and job in off_since:
+            parked.setdefault(job, []).append(clip(off_since.pop(job), t))       # (it waited for the card in the middle of its work)
         if ev == "card_free":
             held.setdefault(job, {}).setdefault(card, []).append(clip(t - float(e.get("held_s") or 0.0), t))
         elif ev in ("pass", "start_go", "start_left"):   # (start_*: it waited at its runtime start for enough free cards)
@@ -107,6 +112,8 @@ def summarize(events, status: dict | None, now: float, window_s: float) -> dict:
             whose[job] = e["agent"]
     for k, t in lent_since.items():
         lent.setdefault(k, []).append(clip(t, now))          # still lent
+    for k, t in off_since.items():
+        parked.setdefault(k, []).append(clip(t, now))        # still off
     waiting_now = 0
     for c in (status or {}).get("cards", []):
         cards.add(c.get("index"))

@@ -7,7 +7,7 @@
 #   export HD=$PWD RUN=<a writable directory> HD_PREFIX=<prefix for test container names>
 #   bash tests/gpu/in_container.sh start                 # the bench container, ${HD_PREFIX}bench
 #   bash tests/gpu/in_container.sh build                 # the test programs -> $RUN/build, $RUN/prebuilt
-#   bash tests/gpu/in_container.sh unit                  # the unit tests, the two that need root included
+#   bash tests/gpu/in_container.sh unit                  # the unit tests, the three that need root included
 #   bash tests/gpu/in_container.sh run [scenario ...]    # tests/gpu/run_all.sh in the background: follow $RUN/batch.log
 #   bash tests/gpu/in_container.sh exec <command ...>    # anything else inside it (cwd = the repo)
 #   bash tests/gpu/in_container.sh stop                  # remove test containers, HotDesk, the bench container, /run/hotdesk
@@ -55,7 +55,7 @@ case "${1:-}" in
     inside bash -c 'mkdir -p "$RUN/prebuilt" && cp "$RUN"/build/co_loader "$RUN"/build/lcg_prebuilt.co "$RUN"/build/rawdoor "$RUN/prebuilt/"'
     ;;
   unit)
-    inside bash -c 'for t in jobs policy looks viewfs selfcheck load order start churn view_restart pause view_detach; do printf "%-12s " $t; python3 tests/unit/test_$t.py 2>&1 | tail -1; done'
+    inside bash -c 'for t in jobs policy looks viewfs selfcheck load order start churn view_restart progress quiet beside lend lend_random status pause view_detach gpupause; do printf "%-12s " $t; python3 tests/unit/test_$t.py 2>&1 | tail -1; done'
     ;;
   run)
     shift

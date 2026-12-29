@@ -1,4 +1,4 @@
-"""Command line:  python3 -m hotdesk <up | keeper | viewer | daemon | profile | status | load> ...
+"""Command line:  python3 -m hotdesk <up | keeper | viewer | daemon | profile | status | load | cards> ...
 
   up        all of the below in one command (for running HotDesk as one service or one container)
   keeper    hold the containers' notification descriptors (root, on the host)
@@ -7,6 +7,7 @@
   profile   print the seccomp profile containers are started with
   status    who is on which card, who is waiting
   load      how full the machine was over the last minutes (cards held, time spent waiting)
+  cards     did anybody else compute on a job's cards, was its own work ever off them, and when
 """
 from __future__ import annotations
 
@@ -28,6 +29,8 @@ def cmd_daemon(a) -> None:
                  deadlock_s=a.deadlock, vram_budget_mb=a.vram_budget_mb, harness=tuple(a.harness or ()),
                  respect_external=not a.ignore_external, idle_lend_s=a.idle_lend_s,
                  lend_max_mem_pct=a.lend_max_mem_pct, idle_cpu_pct=a.idle_cpu_pct, promise_s=a.promise_s,
+                 lend_after_s=a.lend_after_s, stuck_s=a.stuck_s, stuck_end_s=a.stuck_end_s,
+                 owner_spare_pct=a.owner_spare_pct,
                  start_wait_s=a.start_wait_s,
                  reserve=tuple(int(x) for x in a.reserve_cards.replace(",", " ").split()))
     Daemon(cfg).run()
@@ -48,9 +51,9 @@ def cmd_viewer(a) -> None:
 def cmd_up(a) -> None:
     """keeper + viewer + daemon under one parent. The daemon is restarted whenever it exits (that is
     always safe); the keeper and the viewer are the two small parts that must not go away."""
-    import signal
     import subprocess
     from .daemon import GATE_KEYS
+    from .selfcheck import when_told_to_end
     os.makedirs(a.state_dir, exist_ok=True)
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     extra = [x for x in a.daemon_args if x != "--"]
@@ -69,8 +72,7 @@ def cmd_up(a) -> None:
         print(f"hotdesk: {name} " + ("is up" if procs[name].poll() is None else f"FAILED to start (exit {procs[name].returncode})"), flush=True)
 
     stop = []
-    signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
-    signal.signal(signal.SIGINT, lambda *_: stop.append(1))
+    when_told_to_end(lambda *_: stop.append(1))
     start("keeper")
     start("viewer")
     path = os.path.join(a.state_dir, "seccomp.json")
@@ -137,12 +139,16 @@ def cmd_status(a) -> None:
     age = time.time() - st["t"]
     print(f"HotDesk  {len(st['cards'])} cards, {st['containers']} managed container processes, "
           f"{st['stats']['calls']} calls seen" + (f"   (status is {age:.0f}s old: daemon not running?)" if age > 5 else ""))
+    if not st.get("can_take_off", True):
+        print("note: on this machine a job's work cannot be taken off its cards from outside (kernel, driver or rights; the reason is in the\n"
+              "      event log, `start`): stuck jobs are left alone, and only cards that have been idle for ten minutes are lent")
     print(f"{'card':>4}  {'state':<9} {'for':>7}  job")
     for c in st["cards"]:
         if not c["jobs"]:
             print(f"{c['index']:>4}  {'reserved' if c.get('reserved') else 'outside' if c['external'] else 'free':<9}")
         for j in c["jobs"]:
-            state = ("held" if j.get("held") else "lent") if j["state"] == "lent" else "shared" if j["shared"] else "in use"
+            state = ("off" if j.get("off") else "held" if j.get("held") else "lent") if j["state"] == "lent" else "shared" if j["shared"] \
+                else "stuck" if j.get("stuck") else "in use"
             print(f"{c['index']:>4}  {state:<9} {_age(j['for_s']):>7}  [{j.get('container', '')}]{_cname(j)} {j.get('label', '')[:90]}"
                   f"  (pids {','.join(map(str, j['pids']))})")
     for c in st["cards"]:
@@ -157,9 +163,11 @@ def cmd_status(a) -> None:
         for j in waiting:
             print(f"   card {','.join(map(str, j['waiting_for']))}  {_age(j['waiting_s']):>7}  "
                   f"[{j.get('container', '')}]{_cname(j)} {j.get('label', '')[:90]}")
+            print("".join(f"      {x}\n" for x in j.get("why", [])), end="")
         for j in starting:                               # not shown any card yet: it takes whichever are free first
             print(f"   {j['needs']} free card{'s' if j['needs'] != 1 else ''}  {_age(j['waiting_s']):>7}  "
                   f"[{j.get('container', '')}]{_cname(j)} {j.get('label', '')[:90]}")
+            print("".join(f"      {x}\n" for x in j.get("why", [])), end="")
 
 
 def cmd_load(a) -> None:
@@ -174,6 +182,81 @@ def cmd_load(a) -> None:
     # (one hour further back than the window: a card lent before the window began is still lent)
     s = summarize(read_events(a.events or os.path.join(a.state_dir, "events.jsonl"), now - window - 3600), st, now, window)
     print(json.dumps(s, indent=1) if a.json else text(s))
+
+
+def _moment(text: str, now: float) -> float:
+    """A point in time as people write it: "14:05", "14:05:30" (today, or yesterday when that is still to come), "2026-01-31 14:05",
+    or seconds since the epoch."""
+    for form in ("%H:%M", "%H:%M:%S"):
+        try:
+            t, d = time.strptime(text, form), time.localtime(now)
+        except ValueError:
+            continue
+        at = time.mktime((d.tm_year, d.tm_mon, d.tm_mday, t.tm_hour, t.tm_min, t.tm_sec, 0, 0, -1))
+        return at if at <= now + 60 else at - 86400
+    for form in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+        try:
+            return time.mktime(time.strptime(text.replace("T", " "), form))
+        except ValueError:
+            pass
+    try:
+        return float(text)
+    except ValueError:
+        raise SystemExit(f"not a point in time: {text!r} (14:05, 14:05:30, 2026-01-31 14:05, or seconds since 1970)") from None
+
+
+def _window(a, now: float) -> tuple:
+    """From when to when is asked about (--from, --to, or the last --minutes)."""
+    to = _moment(a.to, now) if a.to else now
+    return (_moment(a.since, now) if a.since else to - a.minutes * 60), to
+
+
+def _clock(t: float) -> str:
+    return time.strftime("%H:%M:%S", time.localtime(t))
+
+
+MOST_LINES = 40                                       # `hotdesk cards`: so many of them for one job
+
+
+def cmd_cards(a) -> None:
+    from .beside import beside
+    from .load import read_events
+    now = time.time()
+    t0, t1 = _window(a, now)
+    now_on = []                                       # (those that came before the log begins: the status knows them)
+    try:
+        st = json.load(open(os.path.join(a.state_dir, "status.json")))
+        now_on = [(j["job"], {k: j.get(k) for k in ("container", "name", "label")}, c["index"], st["t"] - j["for_s"], j["state"] != "lent")
+                  for c in st["cards"] for j in c["jobs"]] if not a.events else []
+    except (OSError, ValueError, KeyError):
+        pass
+    rows = beside(read_events(a.events or os.path.join(a.state_dir, "events.jsonl"), 0.0, 1 << 30), t0, min(t1, now),
+                  lambda j: (not a.container or j["container"].startswith(a.container[:12]) or a.container == j["name"]) and a.job in j["label"], now_on)
+    if a.json:
+        print(json.dumps(rows, indent=1))
+        return
+    if not rows:
+        print(f"no such job had a card between {_clock(t0)} and {_clock(t1)}")
+    span = lambda s: _age(s) if s >= 10 else f"{s:.1f}s" if s >= 1 else f"{s * 1000:.0f}ms"
+    cards = lambda c: "card " + ",".join(map(str, c))
+    for r in rows:
+        print(f"{_clock(r['from'])}-{'now     ' if r['still'] else _clock(r['to'])}  [{r['container']}]{_cname(r)} {r['label'][:80]}   {cards(r['cards'])}")
+        lines = [(o["from"], f"    {_clock(o['from'])}-{_clock(o['to'])}  {span(o['s']):>7}  {cards(o['cards'])}: used by [{o['container']}]{_cname(o)} {o['label'][:70]}") for o in r["others"]]
+        for o in r["off"]:
+            why = "somebody who was there first computed" if o["why"] == "owner" else "it got nowhere while others waited"
+            lines.append((o["from"], f"    {_clock(o['from'])}-{_clock(o['to'])}  {span(o['s']):>7}  {cards(o['cards'])}: its own work was {'off the card' if o['how'] == 'off' else 'held'} ({why})"))
+        if lines:
+            print(f"    others used its cards {len(r['others'])} times ({_age(sum(o['s'] * len(o['cards']) for o in r['others']))} of card time), its own work was off them or held {len(r['off'])} times")
+        for _t, line in sorted(lines)[:MOST_LINES]:
+            print(line)
+        if len(lines) > MOST_LINES:
+            print(f"    ... and {len(lines) - MOST_LINES} more (--json has them all; --from, --to for a shorter time)")
+        if not r["others"] and not r["off"]:
+            print("    alone: nobody else computed on its cards, and its own work was never off them")
+        n = len(r["reloads"]) + r["programs_ended"]
+        if n:
+            print(f"    elsewhere on the machine: work taken off a card or put back {len(r['reloads'])} times, {r['programs_ended']} GPU programs ended "
+                  f"(each of these interrupts what computes on the other cards for a moment)")
 
 
 def main() -> None:
@@ -205,8 +288,19 @@ def main() -> None:
     d.add_argument("--vram-budget-mb", type=int, default=64)
     d.add_argument("--harness", action="append", help="regular expression naming an agent program (repeatable)")
     d.add_argument("--ignore-external", action="store_true")
+    d.add_argument("--lend-after-s", type=float, default=30.0,
+                   help="lend a card its job has not used for this many seconds to a waiting job that fits into the memory that "
+                        "is left; the owner goes first the moment it uses the card again (0: only the older rule, --idle-lend-s)")
+    d.add_argument("--owner-spare-pct", type=float, default=5.0,
+                   help="of a lent card's memory keep this share for its owner, whatever its guests ask for")
     d.add_argument("--idle-lend-s", type=float, default=600.0,
-                   help="lend the card of a job that did nothing for this many seconds to a waiting job (0: never)")
+                   help="lend the card of a job that did nothing for this many seconds to any waiting job (0: never)")
+    d.add_argument("--stuck-s", type=float, default=60.0,
+                   help="a job that has something on its cards and gets nowhere at all for this many seconds is taken off them "
+                        "while somebody else waits for them, and put back afterwards (0: never)")
+    d.add_argument("--stuck-end-s", type=float, default=0.0,
+                   help="end such a job when it has spent this many seconds on its cards without getting anywhere and somebody "
+                        "still waits for them (default 0: never - it is a judgement from outside and may be wrong)")
     d.add_argument("--lend-max-mem-pct", type=float, default=10.0, help="... only if it holds at most this share of the card's memory")
     d.add_argument("--idle-cpu-pct", type=float, default=5.0, help="'did nothing' also means less CPU than this share of one core")
     d.add_argument("--promise-s", type=float, default=60.0,
@@ -233,6 +327,17 @@ def main() -> None:
     lo.add_argument("--minutes", type=float, default=10.0)
     lo.add_argument("--json", action="store_true")
     lo.set_defaults(fn=cmd_load)
+    b = sub.add_parser("cards", help="who else computed on a job's cards, and when its own work was off them")
+    b.add_argument("--state-dir", default="/run/hotdesk")
+    b.add_argument("--events", default="", help="the daemon's event log (default: <state dir>/events.jsonl)")
+    b.add_argument("--minutes", type=float, default=60.0, help="the last so many minutes (or: before --to)")
+    b.add_argument("--container", default="", help="only jobs of this container (id or name)")
+    b.add_argument("--job", default="", help="only jobs with this text in their command")
+    b.add_argument("--json", action="store_true")
+    b.set_defaults(fn=cmd_cards)
+    for x in (b,):
+        x.add_argument("--from", dest="since", default="", help="from this point in time on: 14:05, 14:05:30, 2026-01-31 14:05, or seconds since 1970")
+        x.add_argument("--to", default="", help="until this point in time (default: now)")
     a = ap.parse_args()
     a.fn(a)
 

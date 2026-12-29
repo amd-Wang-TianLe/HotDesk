@@ -9,9 +9,18 @@ lasts. Both go to the process's standard error (the journal, `docker logs`, or t
 from __future__ import annotations
 
 import faulthandler
+import signal
 import sys
 import time
 import traceback
+
+
+def when_told_to_end(do) -> None:
+    """Call ``do`` when the process is told to end: by `up` or the system (TERM), by Ctrl-C, by the closing of its terminal - which
+    both reach all of HotDesk's processes at once. Not the last one when whoever started us has asked that it be ignored (nohup)."""
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        if sig != signal.SIGHUP or signal.getsignal(sig) != signal.SIG_IGN:
+            signal.signal(sig, do)
 
 
 class Watch:

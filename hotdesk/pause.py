@@ -1,11 +1,11 @@
 """Holding a job's processes for a while without the job noticing: the cgroup freezer.
 
-HotDesk uses this in one situation only. A job that had done nothing for a long time had its
-card lent to a waiting job; then it starts computing again while the borrower is still on the
-card. Its processes on that card are held until the borrower is done and then continue where
-they were. No signal is sent and the parent process sees nothing (unlike SIGSTOP / SIGCONT).
+HotDesk uses this in one situation only. A job has borrowed the card of one that did nothing; the owner
+computes again, and the borrower's work cannot be taken off the card (gpupause) because somebody is
+attached to it. Its processes on that card are held then until the owner is quiet or has left, and
+continue where they were. No signal is sent and the parent process sees nothing (unlike SIGSTOP / SIGCONT).
 
-How: the processes are moved into a child cgroup of their own cgroup ("hotdesk.pause.<n>"), and
+How: each process is moved into a child cgroup of its own cgroup ("hotdesk.pause.<n>"), and
 that child is frozen (cgroup v2: cgroup.freeze). Afterwards they are moved back and the child
 is removed. The container's limits keep applying to the child (it sits below the container's
 own cgroup). Needs cgroup v2.
@@ -23,7 +23,7 @@ _serial = 0
 def cgroup_of(pid: int) -> str:
     """Directory of the process's cgroup (cgroup v2), or '' when it cannot be told."""
     try:
-        with open(f"/proc/{pid}/cgroup") as f:
+        with open(f"/proc/{pid}/cgroup", errors="replace") as f:
             for line in f:
                 n, ctrl, path = line.rstrip("\n").split(":", 2)
                 if n == "0" and ctrl == "":
@@ -48,27 +48,25 @@ def _write(path: str, text: str) -> bool:
 
 
 def freeze(pids: list, wait_s: float = 1.0) -> dict | None:
-    """Hold these processes. Returns a handle for thaw(), or None when nothing could be held."""
+    """Hold these processes. Returns a handle for thaw(), or None when nothing could be held. One group per process ("groups"):
+    each can be let go by itself."""
     global _serial
     t0 = time.monotonic()
-    homes: dict[str, list] = {}
-    for pid in pids:
-        cg = cgroup_of(pid)
-        if cg and PREFIX not in cg and os.path.exists(os.path.join(cg, "cgroup.freeze")):
-            homes.setdefault(cg, []).append(pid)
     groups = []
-    for home, ps in homes.items():
+    for pid in pids:
+        home = cgroup_of(pid)
+        if not home or PREFIX in home or not os.path.exists(os.path.join(home, "cgroup.freeze")):
+            continue
         _serial += 1
         sub = os.path.join(home, f"{PREFIX}{os.getpid()}.{_serial}")
         try:
             os.mkdir(sub)
         except OSError:
             continue
-        moved = [p for p in ps if _write(os.path.join(sub, "cgroup.procs"), str(p))]
-        if not moved or not _write(os.path.join(sub, "cgroup.freeze"), "1"):
-            _undo(home, sub, moved)
+        if not _write(os.path.join(sub, "cgroup.procs"), str(pid)) or not _write(os.path.join(sub, "cgroup.freeze"), "1"):
+            _undo(home, sub, [pid])
             continue
-        groups.append({"home": home, "sub": sub, "pids": moved})
+        groups.append({"home": home, "sub": sub, "pids": [pid]})
     if not groups:
         return None
     end = time.monotonic() + wait_s

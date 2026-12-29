@@ -29,6 +29,8 @@ file or directory, and the mount point itself ends up covered by its own first i
     u<k>.<file>       status file of the k-th card (in its PCI device directory)
     h<k>/...          the hwmon directory of the k-th card (power, clocks, temperatures)
     p/...             the driver's list of processes
+    p/hotdesk         what commands of this container wait for, in words (NOTE; not in the listing: tools take every name there
+                      for a process). In the container: cat /sys/class/kfd/kfd/proc/hotdesk
 """
 from __future__ import annotations
 
@@ -48,6 +50,7 @@ NODES = TOPO + "/nodes"
 ITEMS = ("io_links", "p2p_links", "mem_banks", "gpu_id", "name", "properties")      # first one hosts the mount
 LINKS = ("io_links", "p2p_links")
 KFD_PROC = "/sys/devices/virtual/kfd/kfd/proc"
+NOTE, NOBODY = "hotdesk", "nothing of this container waits for a card\n"
 
 # ---- kernel protocol ---------------------------------------------------------------------------
 IN_HDR = struct.Struct("=IIQQIIIHH")          # len opcode unique nodeid uid gid pid total_extlen pad
@@ -134,6 +137,7 @@ class View:
         self.next_ino = 2
         self.tid_cache = {}                      # tid -> (pid, expiry)
         self.requests = 0
+        self.note = NOBODY                       # content of the file NOTE (the daemon tells the viewer)
 
     # ---- who is asking -------------------------------------------------------------------------
     def order_of(self, tid: int) -> list:
@@ -142,7 +146,7 @@ class View:
         if c is None or c[1] < now:
             pid = tid
             try:
-                with open(f"/proc/{tid}/status") as f:
+                with open(f"/proc/{tid}/status", errors="replace") as f:
                     for line in f:
                         if line.startswith("Tgid:"):
                             pid = int(line.split()[1])
@@ -247,6 +251,8 @@ class View:
             if m and int(m.group(1)) in self.t.cpu:
                 return ("c", int(m.group(1)), m.group(2), "")
             return None
+        if key == ("p", "") and name == NOTE:
+            return ("note",)
         if key == ("p", "") and not (name.isdigit() and self.sh is not None and self.sh.same_agent(int(name), tid)):
             return None
         child = key[:-1] + ((key[-1] + "/" + name).lstrip("/"),)
@@ -255,6 +261,8 @@ class View:
     def _attr(self, key: tuple) -> bytes:
         if key == ("root",):
             mode, size = stat.S_IFDIR | 0o555, 0
+        elif key == ("note",):
+            mode, size = stat.S_IFREG | 0o444, 4096
         else:
             st = os.lstat(self._real(key))
             if stat.S_ISDIR(st.st_mode):
@@ -276,6 +284,8 @@ class View:
             return self._usage(key[1], name, self._real(key), tid) if kfd.status_kind(name) else _read(self._real(key))
         if key[0] == "p":
             return _read(self._real(key))
+        if key[0] == "note":
+            return self.note.encode("utf-8", "replace")
         order = self.order_of(tid)
         if key[0] == "g" and self.t.gpu[order[key[1]]] in self.hidden and key[2] in ("gpu_id", "name", "properties"):
             raise PermissionError(errno.EPERM, "not this container's card")
@@ -316,7 +326,7 @@ class View:
                 return unique, 0, b""
             if key is None:
                 return unique, -errno.ENOENT, b""
-            keep = 0 if key[0] == "p" else VALID       # the process list changes and differs per reader
+            keep = 0 if key[0] in ("p", "note") else VALID       # the process list changes and differs per reader
             if op == LOOKUP:
                 child = self._child(key, body.split(b"\0", 1)[0].decode(), pid)
                 if child is None:
@@ -521,7 +531,7 @@ def leftovers(ns_pid: int, with_dev: bool = False) -> list:
     (with_dev: pairs of (device number of the file system, mount point))."""
     out = []
     try:
-        with open(f"/proc/{ns_pid}/mountinfo") as f:
+        with open(f"/proc/{ns_pid}/mountinfo", errors="replace") as f:
             for line in f:
                 left, _, right = line.partition(" - ")
                 r = right.split()

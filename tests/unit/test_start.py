@@ -37,8 +37,11 @@ def daemon(n=8, wait=60.0, age=0.0):
     d.cfg = Config(start_wait_s=wait, start_age_s=age)
     d.cards = [{"gpu_id": 100 + i} for i in range(n)]
     d.index_of = {100 + i: i for i in range(n)}
+    d.vram_total, d.available = {}, lambda card: 0
     d.pos_of_node = {i + 1: i for i in range(n)}          # (entry 0 of the driver's list is the CPU)
     d.policy = Policy([100 + i for i in range(n)])
+    d.first = {}
+    d.lending_books()
     d.orders, d.starts, d.kinds, d.leads, d.cmds, d.demand, d.jobinfo, d.jobagent, d.took_kind = {}, [], {}, {}, {}, {}, {}, {}, {}
     d.recent, d.usual, d.act, d.drain, d.quiet_s = [], {}, {}, {}, 5.0
     d.kinds_dirty, d.t_starts, d.t_start_valid, d.t_kinds, d.t_viewer = False, 0.0, 0.0, 0.0, time.monotonic()
@@ -47,7 +50,7 @@ def daemon(n=8, wait=60.0, age=0.0):
     d.parents = {}                                       # process -> its parent, for the few tests that need one
     d.count_ok = {}
     d.recog = types.SimpleNamespace(r=types.SimpleNamespace(
-        tgid=lambda tid: tid, read=lambda pid: types.SimpleNamespace(ppid=d.parents[pid]) if pid in d.parents else None))
+        tgid=lambda tid: tid, environ=lambda pid, name: None, read=lambda pid: types.SimpleNamespace(ppid=d.parents[pid]) if pid in d.parents else None))
     d.by_pid, d.looks, d.log, d.went, d.hidden, d.aborts, d.rt_pids, d.last_est = {}, {}, [], [], {}, {}, {}, None
     d.job_of = lambda pid: d.by_pid.get(pid)
     d._watch = lambda pid: None
@@ -163,7 +166,7 @@ for i in range(9):
 check("only the last four times count", d.kinds["python3 /x/a.py"] == [1, 1, 1, 1] and d.known_as(j) == "real"
       and d.leads["python3 /x/a.py"] == [10.0, 11.0, 12.0, 13.0])
 d.save_kinds()
-check("the memory of programs is kept in a file next to the status", json.load(open(d.kinds_path)) == {"cards": d.kinds, "lead": d.leads, "took": {}}
+check("the memory of programs is kept in a file next to the status", json.load(open(d.kinds_path)) == {"cards": d.kinds, "mem": {}, "lead": d.leads, "took": {}}
       and not d.kinds_dirty)
 
 
@@ -227,7 +230,8 @@ d.view.call = lambda msg: {}
 CHK, C1 = "python3 /x/chk.py", "c1" * 6
 start(d, 10, CHK, own="rocminfo")                         # the script runs rocminfo first ...
 o = d.orders[("c1", "s", 10)]
-check("an order made for a helper carries both names", o["program"] == CHK + " > rocminfo" and o["seen"] == "unknown" and o["keep"] == 15.0)
+check("an order made for a helper carries both names", o["program"] == CHK + " > rocminfo" and o["seen"] == "query" and o["keep"] == 0.0)
+check("... rocminfo and its like are known to only ask without having been seen", d.known_as(d.by_pid[10], 10) == "query" and d.known_as(d.by_pid[10]) == "unknown")
 d.runtime_gone(10)                                        # ... which asks and exits
 check("a helper that asked and went is written down as the helper's doing, not as the script's",
       d.kinds == {C1 + "| " + CHK + " > rocminfo": [0], CHK + " > rocminfo": [0], "> rocminfo": [0]}, str(d.kinds))
@@ -246,12 +250,12 @@ check("run after run the script stays known as using cards, its helper as asking
 check("the same helper under a script never seen: it only asks, as everywhere else",
       d.known_as(J("python3 /x/brand_new.py", own="rocminfo")) == "query" and d.known_as(J("python3 /x/brand_new.py")) == "unknown")
 d.kinds["python3 /x/known.py"] = [1, 1, 1]
-start(d, 70, "python3 /x/known.py", own="amd-smi")       # a helper not seen anywhere, under a script known to use cards:
+start(d, 70, "python3 /x/known.py", own="list_cards")    # a helper not seen anywhere, under a script known to use cards:
 check("(a helper never seen, run by a script that uses cards: taken for the script's doing)", d.orders[("c1", "s", 70)]["seen"] == "real")
 d.runtime_gone(70)
 check("... when it has asked and gone that is written down at once (one early end of a program that uses cards is not: see below)",
-      d.kinds.get("> amd-smi") == [0] and d.kinds["python3 /x/known.py"] == [1, 1, 1]
-      and d.known_as(J("python3 /x/known.py", own="amd-smi", container=C1)) == "query")
+      d.kinds.get("> list_cards") == [0] and d.kinds["python3 /x/known.py"] == [1, 1, 1]
+      and d.known_as(J("python3 /x/known.py", own="list_cards", container=C1)) == "query")
 occupy(d, "long", range(8), had=100.0, usual=3700.0)
 h, _ = start(d, 50, CHK, own="rocminfo")
 s2, _ = start(d, 61, CHK)
@@ -356,6 +360,21 @@ check("the event log says what the number of cards was guessed from: how, the pr
       w.get("how") in ("counted processes", "remembered", "as its program last time") and w.get("procs") == 1 and "--run" in (w.get("sig") or ""), str(w))
 big, _ = start(d, 20, "python3 /x/test.py", procs=8)
 check("a job of eight processes is not kept at its start for eight cards that will never be free together", not big)
+
+# a card whose owner has lent it but whose memory leaves no room is not a free card (the job would be bound to it for good)
+d = daemon(n=2)
+occupy(d, "server", [0])
+occupy(d, "other", [1])
+d.policy.set_state(("c9", "server"), 100, "lent")
+d.may_join = lambda key, card: False
+h, _ = start(d, 30, "python3 /x/new.py")
+check("nobody computes on the lent card, but the job does not fit beside its owner: it is not shown that card, it waits", h and not d.went)
+d.may_join = lambda key, card: True
+poll(d)
+check("... one never seen before that would fit goes on waiting while another card is expected to be free soon", not d.went)
+d.need_of = lambda key: 1 << 30
+poll(d)
+check("... one that is known to fit is let go for it", d.went == [30] and d.orders[("c1", "s", 30)]["order"][0] == 0, str(d.went))
 
 # a call for the reserved card itself: refused at once
 import errno  # noqa: E402
@@ -985,6 +1004,194 @@ try:
     check("--reserve-cards 3,5 arrives in the settings", seen["cfg"].reserve == (3, 5))
 finally:
     sys.argv, dm.Daemon = old_argv, real
+
+# ---- how many cards, from what the command says about itself -----------------------------------------------------
+d = daemon()
+argv_of = {900: ["bash", "/x/run.sh"], 901: ["python3", "/x/serve", "m", "--tensor-parallel-size", "8"], 902: ["Worker_0"]}
+d.recog.r.read = lambda pid: types.SimpleNamespace(ppid=pid - 1 if pid - 1 in argv_of else 1, start=pid * 10, argv=argv_of[pid]) if pid in argv_of else None
+served = types.SimpleNamespace(key=("c", "s", 900), container="c" * 12, sig="python3 /x/serve m", kind="python3 /x/serve", own="Worker_0",
+                               chain=[(902, 9020), (901, 9010), (900, 9000)])
+check("a worker that says nothing itself: what the server above it was told counts", d.said_cards(served, 902) == 8, str(d.said_cards(served, 902)))
+check("... so a server never seen before is expected to take eight cards", d.expected_cards(served, 902) == (8, "as it says itself"), str(d.expected_cards(served, 902)))
+check("... it says so, nobody has seen it: it waits for them ten times as long as a program that says nothing", d.known_as(served, 902) == "says"
+      and d.known_as(served) == "unknown" and d.start_cap(served, "says") == 600.0 and d.start_cap(served, "unknown") == 60.0)
+d.policy.request(("c", "s", 1), 1, 100, time.monotonic())
+check("... once let go, its cards are kept for it no longer than for any program never seen (if it only asked, eight cards would stand idle)",
+      d.keep_for(served, "says") == d.keep_for(served, "unknown") == 15.0)
+check("... unless a job of its own container is on cards: then it is most likely a client that was told how many its server has", d.start_cap(served, "says") == 60.0)
+d.policy.leave(("c", "s", 1), 1, None, time.monotonic())
+check("a helper it runs is still only a helper", d.known_as(types.SimpleNamespace(**{**vars(served), "own": "rocminfo"}), 902) == "query")
+d.kinds["> list_cards"] = [0, 0]
+check("... also one that is known by what it did under other programs", d.known_as(types.SimpleNamespace(**{**vars(served), "own": "list_cards"}), 902) == "query")
+d.demand[("c" * 12, served.sig)] = 3
+check("stopped half-way last time (three cards): what it says counts, not that", d.expected_cards(served, 902)[0] == 8)
+d.cmds[d.names_of(served)["cmd"]] = [1, 1]
+d.demand[("c" * 12, served.sig)] = 1
+check("a client that is given the same option and used one card twice running: that counts, not the option", d.expected_cards(served, 902)[0] == 1)
+argv_of[901][-1] = "16"
+d.demand.clear()
+check("more cards than the machine has: nothing said", d.said_cards(served, 902) is None)
+argv_of[901] = ["python3", "/x/serve", "m"]
+check("a process number that is used again by another program is not asked", d.said_cards(types.SimpleNamespace(chain=[(901, 5)]), 901) is None)
+d.recog.r.environ = lambda pid, name: "4" if name == "LOCAL_WORLD_SIZE" else None
+check("a worker whose launcher told it how many they are", d.said_cards(served, 902) == 4)
+
+# a program never seen before, one process, whose environment lets it see some of the cards only
+d = daemon()
+seen = {}
+d.recog.r.environ = lambda pid, name: seen.get(name)
+lone = types.SimpleNamespace(key=("c", "s", 950), container="c" * 12, sig="python3 /x/four.py", kind="python3 /x/four.py", own="python3 /x/four.py", chain=[])
+seen["HIP_VISIBLE_DEVICES"] = "0,1,2,3"
+k, how = d.expected_cards(lone, 950)
+check("told to see four of eight cards: four, but only as a guess (it may as well use one of them)", k == 4 and how.endswith("(it varies)"), str((k, how)))
+seen["ROCR_VISIBLE_DEVICES"] = "0,1"
+check("two variables: the narrower one", d.expected_cards(lone, 950)[0] == 2)
+seen.clear()
+seen["CUDA_VISIBLE_DEVICES"] = "0,1,2,3,4,5,6,7"
+check("all cards named, as images and launchers do for every program: says nothing", d.expected_cards(lone, 950) == (1, "counted processes"))
+seen["CUDA_VISIBLE_DEVICES"] = "3"
+check("one card: one card", d.expected_cards(lone, 950) == (1, "counted processes"))
+seen["CUDA_VISIBLE_DEVICES"] = "0,1,2,3"
+d.kinds[f'{"c" * 12}| python3 /x/four.py'] = [1]
+check("seen before: what it did then counts, not the variable", d.expected_cards(lone, 950)[0] == 1)
+
+# ---- a launcher that starts its GPU runtime long before its workers do -------------------------------------------
+d = daemon()
+occupy(d, "other", [5, 6, 7])
+held, _ = start(d, 3000, "python3 /x/launch.py")
+o = dict(d.orders[("c1", "s", 3000)])
+check("the launcher alone looks like a job of one card and is shown the cards", not held and o["k"] == 1)
+d.looks[("c1", "s", 3000)] = 7                             # 24 s later: eight workers of one program
+d.parents = {3001: 3000}
+held, call = start(d, 3001, "python3 /x/launch.py", own="python3 /x/work.py")
+check("when its eight workers are there the job is counted again: it waits, holding nothing, until eight cards are free",
+      held and d.starts[-1]["k"] == 8 and events(d, "grown")[-1]["was"] == 1, str(events(d, "grown")))
+poll(d)
+check("... and five free ones are not enough", d.starts and not d.went)
+leave(d, "other", [5, 6, 7])
+poll(d)
+n = d.orders[("c1", "s", 3000)]
+check("then it goes, and the card the launcher was shown first is still the first", d.went == [3001] and n["k"] == 8 and n["order"][0] == o["order"][0])
+check("... and the launcher still belongs to it", 3000 in n["pids"])
+d = daemon()
+start(d, 3100, "python3 /x/launch.py")
+first = d.orders[("c1", "s", 3100)]["order"][0]
+d.looks[("c1", "s", 3100)] = 3
+occupy(d, "thief", [first])                                # somebody is on the launcher's card by now
+held, _ = start(d, 3101, "python3 /x/launch.py")
+poll(d)
+check("four cards are free, but not the one the launcher was shown: it waits for that one too (or two of its processes could meet on a card)",
+      held and d.starts and not d.went)
+d = daemon()
+start(d, 3200, "python3 /x/pair.py", procs=2)
+take(d, 3200, 1)
+d.looks[("c1", "s", 3200)] = 7
+held, _ = start(d, 3201, "python3 /x/pair.py")
+check("a job that has cards already is not counted again", not held and not events(d, "grown"))
+
+# ---- who else is on the way to the door when the first process of a job arrives there ------------------------------
+d = daemon()
+for n in range(4):
+    start(d, 3300 + n, "python3 /x/four.py", procs=1)
+d.looks[("c1", "s", 3300)] = 0
+j4 = d.by_pid[3300]
+check("processes that started the runtime under the same card order are expected", d.others_coming(j4, 3300, time.monotonic()) == 3,
+      str(d.others_coming(j4, 3300, time.monotonic())))
+d.parents = {3301: 3300}
+check("... but not the launcher above the one that has come", d.others_coming(j4, 3301, time.monotonic()) == 2)
+d = daemon()
+start(d, 3400, "python3 /x/lone.py")
+check("a job of one process: nobody", d.others_coming(d.by_pid[3400], 3400, time.monotonic()) == 0)
+
+
+def come(d, pid, card):
+    """This process of the job is at the daemon's door for the card. Went ahead at once?"""
+    went = []
+    seccomp.let_continue = lambda fd, nid: went.append(nid) or True
+    d.parked, d.stats, d.members, d.arrival = getattr(d, "parked", {}), {"parked": 0}, getattr(d, "members", {}), 0.0
+    d.reserved, d.fence, d.job_max = set(), None, getattr(d, "job_max", {})
+    d.door(3, types.SimpleNamespace(tid=pid, id=pid, abi="x86_64"), pid, 100 + card, "memory")
+    seccomp.let_continue = real_continue
+    return bool(went)
+
+
+d = daemon()
+start(d, 3500, "python3 /x/four.py", procs=4)
+start(d, 3501, "python3 /x/four.py")
+order = d.orders[("c1", "s", 3500)]["order"]
+check("a job whose cards are all free and kept for it: its first process need not wait for the other three", come(d, 3500, order[0]) and come(d, 3501, order[1]))
+d = daemon()
+start(d, 3600, "python3 /x/four.py", procs=4)
+start(d, 3601, "python3 /x/four.py")
+order = d.orders[("c1", "s", 3600)]["order"]
+occupy(d, "thief", [order[2]])                             # one of them is taken by now
+check("... one of them has been taken since: none of its processes gets a card before all of them can",
+      not come(d, 3600, order[0]) and not come(d, 3601, order[1]) and not d.policy.jobs[("c1", "s", 3600)].cards)
+
+d = daemon()
+d.policy.set_external({107}, 1.0)                          # somebody outside is on the last card
+start(d, 3700, "python3 /x/eight.py", procs=8)
+order = d.orders[("c1", "s", 3700)]["order"]
+check("a job that needs a card somebody outside is on: it has none of the others while it waits", order[7] == 7 and not come(d, 3700, order[0])
+      and not d.policy.jobs[("c1", "s", 3700)].cards, str(order))
+
+# ---- a card that somebody waits for although it does not fit there is not kept for it ------------------------------------
+d = daemon()
+start(d, 3750, "python3 /x/two.py", procs=2)
+J, order = ("c1", "s", 3750), d.orders[("c1", "s", 3750)]["order"]
+check("(its two cards are kept for a job that is loading)", {i for i, k in d.kept(None, time.monotonic()).items() if k == J} == set(order[:2]))
+S = ("c1", "s", "server")
+d.policy.request(S, 1, 100 + order[1], time.monotonic())
+d.policy.set_state(S, 100 + order[1], "lent")
+d.policy.room = lambda k, c: k != J
+check("a server that leaves it no room is on one of them: that one is not", {i for i, k in d.kept(None, time.monotonic()).items() if k == J} == {order[0]})
+
+# ---- a new daemon finds processes on the cards ----------------------------------------------------------------------------
+import hotdesk.daemon as dm  # noqa: E402
+real_kfd, real_read = dm.kfd, dm.seccomp.read_mem
+MEMORY = {(3802, 101): 72 << 20, (3803, 102): 40 << 20, (3804, 103): 1 << 30, (3805, 104): 177 << 20, (3806, 105): 1 << 30, (3807, 106): 177 << 20, (3807, 107): 1 << 30}
+dm.kfd = types.SimpleNamespace(holders=lambda: {3801: {100: 2}}, opened_by=lambda: [3801, 3802, 3803, 3804, 3805, 3806, 3807], proc_vram=lambda pid, c: MEMORY.get((pid, c), 0),
+                               MAGIC=real_kfd.MAGIC, NR=real_kfd.NR, ARG_SIZE=real_kfd.ARG_SIZE, decode=lambda nr, raw: {"gpu_id": int(raw)})
+dm.seccomp.read_mem = lambda tid, at, size: str(at).encode()
+call = lambda pid, card: {"fd": 3, "n": types.SimpleNamespace(tid=pid, is_ioctl=True, request=(real_kfd.MAGIC << 8) | real_kfd.NR["CREATE_QUEUE"], argp=card)}      # noqa: E731
+
+
+def finds(left, calls, **kw):
+    """Whom a daemon takes for being on which card."""
+    d = daemon()
+    d.members, d.stats, d.fence, d.left, d.budget, d.job_max, d.backlog = {}, {"parked": 0}, None, left, 64 << 20, {}, calls
+    d.recog = types.SimpleNamespace(r=types.SimpleNamespace(tgid=lambda tid: tid))
+    d.front = types.SimpleNamespace(containers=lambda: {"c1"})
+    for pid in range(3801, 3808):
+        box = "elsewhere" if pid == 3804 else "c1"
+        d.by_pid[pid] = types.SimpleNamespace(key=(box, "s", pid), label=f"p{pid}", container=box, sig=f"p{pid}")
+    d.adopt_existing(**kw)
+    return d, {c - 100: sorted(k[2] for k in p) for c, p in d.policy.present.items() if p}
+
+
+d, got = finds({}, [call(3805, 104), call(3807, 106)])
+check("those with a queue there, those that only hold memory there (a ticket's sleeper) - not one with its start-up memory, nor one of another container",
+      {c: k for c, k in got.items() if c in (0, 1, 2, 3)} == {0: [3801], 1: [3802]}, str(got))
+check("... nor one that waits at the door, whose buffers are there already; what it has on another card counts", {c: k for c, k in got.items() if c > 3} == {5: [3806], 7: [3807]}, str(got))
+d, got = finds({"105": [[[3806], "active", "", 1.0]], "101": [[[3802], "active", "", 1.0]]}, [call(3806, 105)])
+check("where the daemon before us has written down who was on the cards that counts, for those without a queue - also for one that waits for more memory there", got == {0: [3801], 1: [3802], 5: [3806]}, str(got))
+d, got = finds({}, [], new_daemon=False)
+check("another keeper has come, not another daemon: we know who is where, somebody at a door is not taken for being on the card", got == {0: [3801]}, str(got))
+d, got = finds({"100": [[[3801], "active", "", 1.0]]}, [])
+check("(one that only has memory there and that nobody has written down: not at once)", got == {0: [3801]}, str(got))
+d.t_extmem, d.ext_mem, d.external_pids, d.recent_dead, d.t_floor, d.mem_floor, d.reserved, d.cards_dirty = -9.0, {}, {}, {}, 1e18, {}, set(), False
+d.parked = {3805: types.SimpleNamespace(pid=3805, card=104)}
+t0, real_time = time.monotonic(), dm.time
+seen = []
+for s_ in range(6):
+    dm.time = types.SimpleNamespace(monotonic=lambda t=t0 + s_: t, time=time.time)
+    d.scan(t0 + s_)
+    seen.append(sorted(k[2] for p in d.policy.present.values() for k in p))
+    if s_ == 1:
+        MEMORY[(3806, 105)] = 0                             # (it was on its way to a door, and has gone)
+dm.time = real_time
+check("... but when it stays like that for three seconds: it is on its card. One on its way to a door is not, nor one that waits there", seen[2] == [3801] and seen[-1] == [3801, 3802, 3807, 3807], str(seen))
+dm.kfd, dm.seccomp.read_mem = real_kfd, real_read
 
 print("ALL OK" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)

@@ -22,6 +22,7 @@ Everything is read from /proc of the host; nothing is asked of the process.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -81,13 +82,13 @@ class ProcReader:
             rest = raw[rp + 2:].split()
             ppid, pgid, sid, start = int(rest[1]), int(rest[2]), int(rest[3]), int(rest[19])
             ns_pid, ns_depth = pid, 1
-            with open(f"/proc/{pid}/status") as f:
+            with open(f"/proc/{pid}/status", errors="replace") as f:
                 for line in f:
                     if line.startswith("NSpid:"):
                         parts = line.split()[1:]
                         ns_pid, ns_depth = int(parts[-1]), len(parts)
                         break
-            with open(f"/proc/{pid}/cgroup") as f:
+            with open(f"/proc/{pid}/cgroup", errors="replace") as f:
                 container = container_of(f.read())
             try:
                 with open(f"/proc/{pid}/cmdline", "rb") as f:
@@ -102,9 +103,19 @@ class ProcReader:
         except (OSError, ValueError, IndexError):
             return None
 
+    def environ(self, pid: int, name: str) -> str | None:
+        """One environment variable of a process, as it was when its program started. None: not set, or the process is gone."""
+        try:
+            with open(f"/proc/{pid}/environ", "rb") as f:
+                raw = f.read()
+        except OSError:
+            return None
+        key = name.encode() + b"="
+        return next((x[len(key):].decode("utf-8", "replace") for x in raw.split(b"\0") if x.startswith(key)), None)
+
     def tgid(self, tid: int) -> int:
         try:
-            with open(f"/proc/{tid}/status") as f:
+            with open(f"/proc/{tid}/status", errors="replace") as f:
                 for line in f:
                     if line.startswith("Tgid:"):
                         return int(line.split()[1])
@@ -126,7 +137,7 @@ def _cgroup_pids(pid: int, max_dirs: int = 400) -> list:
     """Every process in the cgroup of ``pid`` and in the cgroups below it (cgroup v2). A job that HotDesk
     is holding sits one level below its container's cgroup: start from the container's."""
     path = ""
-    with open(f"/proc/{pid}/cgroup") as f:
+    with open(f"/proc/{pid}/cgroup", errors="replace") as f:
         for line in f:
             n, ctrl, rest = line.rstrip("\n").split(":", 2)
             if n == "0" and ctrl == "":
@@ -169,7 +180,7 @@ def descendants(root: int, limit: int = 3000, how: str = "") -> list:
             out.append(p)
             try:
                 for t in os.listdir(f"/proc/{p}/task"):
-                    with open(f"/proc/{p}/task/{t}/children") as f:
+                    with open(f"/proc/{p}/task/{t}/children", errors="replace") as f:
                         stack.extend(int(x) for x in f.read().split())
             except (OSError, ValueError):
                 if p == root:
@@ -196,7 +207,7 @@ def dumping_core(pid: int, proc: str = "/proc") -> bool:
     """The process has crashed and the system is still writing its core dump. It will never run
     again, but until the dump is written it has not gone either (and keeps what it holds)."""
     try:
-        with open(f"{proc}/{pid}/status") as f:
+        with open(f"{proc}/{pid}/status", errors="replace") as f:
             for line in f:
                 if line.startswith("CoreDumping:"):
                     return line.split()[1] == "1"
@@ -215,9 +226,13 @@ def name_of(key) -> str:
 _CG = re.compile(r"(?:docker-|/docker/|cri-containerd-|/kubepods[^\n]*/)([0-9a-f]{64})")
 
 
+_CG_OTHER = re.compile(r"(?:/|(?<!conmon)-)([0-9a-f]{64})(?:\.scope)?(?:/|$)", re.M)      # libpod-<id>.scope, /<a parent of one's own>/<id>, ...
+                                                      # (not the process that watches over a container: libpod-conmon-<id>.scope)
+
+
 def container_of(cgroup_text: str) -> str:
     """Container id from the content of /proc/<pid>/cgroup ('' when not in a container)."""
-    m = _CG.search(cgroup_text)
+    m = _CG.search(cgroup_text) or _CG_OTHER.search(cgroup_text)
     return m.group(1) if m else ""
 
 
@@ -231,7 +246,7 @@ def container_name(cid: str, pid: int, host_root: str = "/proc/1/root", proc: st
     is read from the overlay mount that is the root of a process of the container. Jobs are still
     told apart by the container's id - a name can be given to another container tomorrow."""
     try:
-        with open(f"{proc}/{pid}/mountinfo") as f:
+        with open(f"{proc}/{pid}/mountinfo", errors="replace") as f:
             for line in f:
                 head, _, tail = line.partition(" - ")
                 if tail.startswith("overlay ") and head.split()[4:5] == ["/"]:
@@ -269,6 +284,115 @@ def kind_of(argv: list) -> str:
     return exe
 
 
+def anything(kind: str) -> bool:
+    """A command line that does not say what it runs (kind_of): an interpreter that gets its program from standard input."""
+    return kind.endswith((" -", " -s")) or bool(_RUNS_A_SCRIPT.fullmatch(kind))
+
+
+HOLDERS = ("hd_sleep.py", "hd_sleep1.py")             # tools/ticket: processes that hold a card for a command that runs next to them
+
+
+def is_holder(argv: list) -> bool:
+    return any(os.path.basename(a) in HOLDERS for a in argv[:3])
+
+
+def _part_of(p, program) -> bool:
+    """Is process ``p`` something the program has made of itself (a fork, the same script once per rank, a worker of Python's
+    multiprocessing, one that has given itself a name since), not another program that it has started?"""
+    first = os.path.basename(p.argv[0] if p.argv else p.comm).lstrip("-")
+    return p.argv == program.argv or kind_of(p.argv) == kind_of(program.argv) != "?" or any("multiprocessing" in a for a in p.argv[1:4]) \
+        or bool(_RUNS_A_SCRIPT.fullmatch(os.path.basename(p.exe)) and not _RUNS_A_SCRIPT.fullmatch(first))
+
+
+_RANK = re.compile(r"--?(?:local[-_]|global[-_]|node[-_])?rank")
+
+
+def _without_rank(argv: list) -> list:
+    """The command line of one of several equal processes without the option that says which one it is."""
+    out, skip = [], False
+    for a in argv:
+        name, eq, _val = a.partition("=")
+        if skip:
+            skip = False
+        elif _RANK.fullmatch(name):
+            skip = not eq
+        else:
+            out.append(a)
+    return out
+
+
+def memory_names(p, program, parent=None) -> tuple:
+    """(the command, the program) under which it is remembered how much memory this process and what goes with it takes on a card.
+    ``program`` is the job's program, ``p`` the process that comes for a card. Another program that the job's has started - a
+    step of a script, one test of a runner - counts with its own command line: the steps of one job need not need the same.
+    The command is all of the words, whatever their number; "" where a name says nothing about the next one: code from
+    standard input, or (the program) on the command line. A queue ticket is known by the command it was given: what holds its
+    cards is the same little program for everything, whoever starts it."""
+    if is_holder(p.argv) and parent is not None:
+        words, program_name = [parent.argv], ""
+    else:
+        own = not _part_of(p, program)
+        words, last = [program.argv] + ([_without_rank(p.argv)] if own else []), kind_of(p.argv if own else program.argv)
+        if anything(last):
+            return "", ""
+        program_name = "" if last.endswith(" -c") else f"{kind_of(program.argv)} > {last}" if own else last
+    text = "\0\0".join("\0".join(w) for w in words)
+    return hashlib.sha1(text.encode("utf-8", "replace")).hexdigest()[:20], program_name
+
+
+# How many cards a command says it uses, in its own arguments: the ways model servers and launchers of several processes
+# are told. (Not a promise: a client may be given the same option. What the command did before counts more, see
+# Daemon.expected_cards.)
+_SAYS_PROCESSES = ("--nproc-per-node", "--nproc_per_node")
+_SAYS = {"tp": ("--tensor-parallel-size", "--tensor_parallel_size", "--tp-size", "--tp", "-tp"),
+         "pp": ("--pipeline-parallel-size", "--pipeline_parallel_size", "--pp-size", "--pp", "-pp"),
+         "dp": ("--data-parallel-size", "--data_parallel_size", "--dp-size", "--dp", "-dp")}
+
+
+def _number_after(argv: list, names: tuple):
+    """The whole number given to one of these options ("--x 4" or "--x=4"); the last one counts, as in most programs."""
+    out = None
+    for i, a in enumerate(argv):
+        name, eq, val = a.partition("=")
+        if name in names:
+            val = val if eq else argv[i + 1] if i + 1 < len(argv) else ""
+            if val.isdigit() and 0 < int(val) <= 1024:
+                out = int(val)
+    return out
+
+
+def cards_said(argv: list) -> int | None:
+    """The number of cards a command line says it uses, or None. Processes per machine for a launcher; for a server the
+    cards of one copy of the model (tensor parallel) times its pipeline stages times its copies."""
+    n = _number_after(argv, _SAYS_PROCESSES)
+    if n:
+        return n
+    tp = _number_after(argv, _SAYS["tp"])
+    pp, dp = _number_after(argv, _SAYS["pp"]), _number_after(argv, _SAYS["dp"])
+    return tp * (pp or 1) * (dp or 1) if tp else None
+
+
+# Which share of a card's memory a command says it takes, in its own arguments: the ways model servers are told. They take
+# that much at once and stop with an error when less is free. (A hint, like the number of cards: a program that says nothing of
+# the kind does not fail either, see Daemon.will_find - it only finds out later that there is not enough. No program is known by name here.)
+_SAYS_SHARE = ("--gpu-memory-utilization", "--gpu_memory_utilization", "--mem-fraction-static", "--mem_fraction_static")
+SERVER_SHARE = 0.9                   # one that says over how many cards it spreads a model, and nothing about memory
+
+
+def memory_said(argv: list) -> float | None:
+    """The share of a card's memory (0 ... 1) a command line says it takes, or None: it says nothing about it."""
+    out = None
+    for i, a in enumerate(argv):
+        name, eq, val = a.partition("=")
+        if name in _SAYS_SHARE:
+            try:
+                x = float(val if eq else argv[i + 1])
+            except (ValueError, IndexError):
+                continue
+            out = x if 0 < x <= 1 else out
+    return SERVER_SHARE if out is None and _number_after(argv, _SAYS["tp"]) else out
+
+
 @dataclass
 class Job:
     """Result of recognising a process: which job, and what we know about it."""
@@ -283,6 +407,7 @@ class Job:
     chain: list = field(default_factory=list)   # idents from the process up to the root
     kind: str = ""                   # which program that is, without what changes from run to run (see kind_of)
     own: str = ""                    # the program of the recognised process itself: the same, or a helper / worker of it
+    memory: tuple = ("", "")         # under which names its memory is remembered (memory_names)
 
 
 class Recognizer:
@@ -370,10 +495,10 @@ class Recognizer:
         agent = (container, "h", spawner.pid, spawner.start) if spawner is not None and self.is_harness(spawner) \
             else (container, "c", "")
         own = kind_of(p.argv or [p.comm])
-        sig, kind = " ".join(p.argv)[:300], own
+        sig, kind, program = " ".join(p.argv)[:300], own, p
         for c in reversed(chain):                       # from the root down: skip shells and other wrappers
             if os.path.basename(c.argv[0] if c.argv else c.comm).lstrip("-") not in WRAPPERS:
-                sig, kind = " ".join(c.argv)[:300], kind_of(c.argv)
+                sig, kind, program = " ".join(c.argv)[:300], kind_of(c.argv), c
                 break
         return Job(key, container, root, spawner, agent, " ".join(root.argv)[:200] or root.comm,
-                   sig, [c.ident for c in chain], kind, own)
+                   sig, [c.ident for c in chain], kind, own, memory_names(p, program, chain[1] if len(chain) > 1 else None))

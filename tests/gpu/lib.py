@@ -368,6 +368,15 @@ class Bench:
         """Launch the jobs added so far (each at its own offset) and wait for all of them."""
         self.wait(self.start(jobs), timeout)
 
+    def teach(self, *programs, jobs: list | None = None) -> None:
+        """So that HotDesk knows how much memory these programs - ("hip", container), ... - take where they are used: each runs
+        five times for a moment, side by side. (A command it has never seen is let onto somebody's idle card only when its
+        program has run that often in the container.)"""
+        jobs = list(jobs or ()) + [self.add(f"{kind}{c[-2:]}.{n}", kind, c, seconds=0.5, device=n) for kind, c in programs for n in range(5)]
+        self.run(jobs=jobs, timeout=300)
+        bad = [j for j in jobs if j.rc != 0]
+        self.check("（先各跑几遍，让 HotDesk 知道这些程序要多少显存）都正常结束", not bad, "; ".join(f"{j.label}: exit {j.rc} {j.err.strip()[-120:]}" for j in bad[:3]))
+
     def at(self, seconds: float) -> None:
         """Sleep until ``seconds`` after the moment the last start() launched its first job."""
         time.sleep(max(0.0, self.t_base + seconds - time.time()))
@@ -511,7 +520,7 @@ class Bench:
 
         lingering: jobs that crashed and whose process takes a while to go (the system writes a core
         dump): their queues stay on the card meanwhile, which is fine as long as they do not compute."""
-        ref = self.referee
+        ref, expect_overlap = self.referee, {tuple(sorted(x)) for x in expect_overlap}
         bad = [o for o in ref.get("overlaps", []) if o["both_computing"] > 0 and tuple(sorted(o["jobs"])) not in expect_overlap]
         long_ = [o for o in ref.get("overlaps", []) if o["both_computing"] == 0 and o["seconds"] > allow_teardown_s
                  and tuple(sorted(o["jobs"])) not in expect_overlap and not set(o["jobs"]) & set(lingering)]

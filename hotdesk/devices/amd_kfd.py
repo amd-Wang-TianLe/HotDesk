@@ -43,6 +43,16 @@ IOCTL = {
 }
 NR = {v: k for k, v in IOCTL.items()}
 
+# Checkpoint / restore (AMDKFD_IOC_CRIU_OP): its first step takes a process's queues off the cards, "unpause" puts them back
+# (see gpupause.py). struct kfd_ioctl_criu_args: 4 x u64 (devices, bos, priv_data, priv_data_size), 5 x u32 (.., pid, op).
+CRIU_OP = 0xC0384B22                   # _IOWR('K', 0x22, 56 bytes)
+CRIU_PAUSE, CRIU_UNPAUSE = 0, 2        # KFD_CRIU_OP_PROCESS_INFO, KFD_CRIU_OP_UNPAUSE
+
+
+def criu_args(op: int) -> bytes:
+    return struct.pack("=4Q5I4x", 0, 0, 0, 0, 0, 0, 0, 0, op)
+
+
 QUEUE_TYPE = {0: "compute", 1: "sdma", 2: "compute_aql", 3: "sdma_xgmi", 4: "sdma_by_eng_id"}
 ALLOC_VRAM, ALLOC_GTT, ALLOC_USERPTR, ALLOC_DOORBELL, ALLOC_MMIO = 1, 2, 4, 8, 16
 
@@ -121,13 +131,14 @@ def name_of(request: int) -> str:
 
 # ---- argument layouts we read (offset, struct format) ---------------------------------
 # kfd_ioctl_create_queue_args: 4 x u64, then ring_size, gpu_id, queue_type ... (u32 each)
-_CREATE_QUEUE = struct.Struct("=4Q5I")          # read 52 bytes: enough for gpu_id and queue_type
+_CREATE_QUEUE = struct.Struct("=4Q5I")          # the first 52 bytes: enough for gpu_id and queue_type
+_SAVE_AREA = struct.Struct("=72xQ")             # ... and at byte 72 where the queue's waves are saved when it is taken off the card
 _ACQUIRE_VM = struct.Struct("=II")              # drm_fd, gpu_id
 _ALLOC = struct.Struct("=4QII")                 # va, size, handle, mmap_offset, gpu_id, flags
 _AVAIL = struct.Struct("=QII")                  # available, gpu_id, pad
 _DESTROY_QUEUE = struct.Struct("=II")           # queue_id, pad
 
-ARG_SIZE = {0x02: _CREATE_QUEUE.size, 0x15: _ACQUIRE_VM.size, 0x16: _ALLOC.size,
+ARG_SIZE = {0x02: _SAVE_AREA.size, 0x15: _ACQUIRE_VM.size, 0x16: _ALLOC.size,
             0x23: _AVAIL.size, 0x03: _DESTROY_QUEUE.size}
 
 
@@ -135,15 +146,17 @@ def decode(nr: int, raw: bytes) -> dict:
     """Fields of interest of a KFD ioctl argument (empty dict if we do not decode this call)."""
     if nr == 0x02 and len(raw) >= _CREATE_QUEUE.size:
         f = _CREATE_QUEUE.unpack_from(raw)
-        return {"gpu_id": f[5], "queue_type": QUEUE_TYPE.get(f[6], f[6]), "ring_size": f[4]}
+        return {"gpu_id": f[5], "queue_type": QUEUE_TYPE.get(f[6], f[6]), "ring_size": f[4], "wptr": f[1], "rptr": f[2],
+                "save_at": _SAVE_AREA.unpack_from(raw)[0] if len(raw) >= _SAVE_AREA.size else 0}
     if nr == 0x15 and len(raw) >= _ACQUIRE_VM.size:
         drm_fd, gpu_id = _ACQUIRE_VM.unpack_from(raw)
         return {"gpu_id": gpu_id, "drm_fd": drm_fd}
     if nr == 0x16 and len(raw) >= _ALLOC.size:
-        va, size, _h, _off, gpu_id, flags = _ALLOC.unpack_from(raw)
+        va, size, _h, off, gpu_id, flags = _ALLOC.unpack_from(raw)
         kind = [n for b, n in ((ALLOC_VRAM, "vram"), (ALLOC_GTT, "gtt"), (ALLOC_USERPTR, "userptr"),
                                (ALLOC_DOORBELL, "doorbell"), (ALLOC_MMIO, "mmio")) if flags & b]
-        return {"gpu_id": gpu_id, "size": size, "kind": "+".join(kind) or hex(flags)}
+        host = off if flags & ALLOC_USERPTR else va if flags & ALLOC_GTT else 0      # where the process itself sees memory of the host
+        return {"gpu_id": gpu_id, "size": size, "kind": "+".join(kind) or hex(flags), "host": host}
     if nr == 0x23 and len(raw) >= _AVAIL.size:
         _a, gpu_id, _p = _AVAIL.unpack_from(raw)
         return {"gpu_id": gpu_id}
@@ -155,7 +168,7 @@ def decode(nr: int, raw: bytes) -> dict:
 # ---- what the driver exposes about cards and processes ---------------------------------
 def _read(path: str, default: str = "") -> str:
     try:
-        with open(path) as f:
+        with open(path, errors="replace") as f:
             return f.read().strip()
     except OSError:
         return default
@@ -168,6 +181,14 @@ def kfd_rdev() -> int | None:
         return None
     major, minor = (int(x) for x in s.split(":"))
     return os.makedev(major, minor)
+
+
+def socket_of(render_minor, sys: str = "/sys") -> int:
+    """The CPU socket a card hangs on: that of the first CPU near it (a socket may have several memory nodes, so the number
+    of the node is not it). 0 when the kernel does not say."""
+    first = _read(f"{sys}/class/drm/renderD{render_minor}/device/local_cpulist", "").replace(",", "-").split("-")[0]
+    s = _read(f"{sys}/devices/system/cpu/cpu{first}/topology/physical_package_id", "0") if first.isdigit() else "0"
+    return int(s) if s.isdigit() else 0
 
 
 def cards() -> list[dict]:
@@ -187,6 +208,7 @@ def cards() -> list[dict]:
                     "simd_count": int(props.get("simd_count", 0)),
                     "location_id": int(props.get("location_id", 0)),
                     "domain": int(props.get("domain", 0)),
+                    "socket": socket_of(props.get("drm_render_minor", "")),
                     "vram_total": int(_read(f"/sys/class/drm/renderD{props.get('drm_render_minor', '')}/device/mem_info_vram_total", "0") or 0)})
     return out
 
@@ -220,6 +242,46 @@ def proc_vram(pid: int, gpu_id: int) -> int:
     """Card memory the driver accounts to one process on one card (0 when it has none or is gone)."""
     s = _read(f"{SYS}/proc/{pid}/vram_{gpu_id}")
     return int(s) if s.isdigit() else 0
+
+
+def memory_traffic(render_minor: int) -> int:
+    """How much the card's memory is being read and written, in percent of what it can do (-1: the driver does not say)."""
+    s = _read(f"/sys/class/drm/renderD{render_minor}/device/mem_busy_percent")
+    return int(s) if s.isdigit() else -1
+
+
+# Where gpu_metrics keeps the running count of memory activity (32 bits), by the version in its head (struct gpu_metrics_v1_N in the
+# driver's kgd_pp_interface.h). From 1.9 on it is a list of values that say themselves what they are.
+_ACTIVITY_AT = {(1, 2): 84, (1, 3): 84, (1, 4): 60, (1, 5): 124, (1, 6): 72, (1, 7): 80, (1, 8): 80}
+_VALUE_SIZE, _MEM_ACTIVITY_ACC = (1, 1, 2, 2, 4, 4, 8, 8), 21
+
+
+def memory_activity(render_minor: int, read=None) -> int | None:
+    """A running count of how much the card's memory has been read and written: also what came and went between two looks is in it.
+    None: this driver has none."""
+    try:
+        if read is None:
+            with open(f"/sys/class/drm/renderD{render_minor}/device/gpu_metrics", "rb") as f:
+                raw = f.read()
+        else:
+            raw = read(render_minor)
+        _size, major, minor = struct.unpack_from("=HBB", raw)
+        n = None
+        if (major, minor) in _ACTIVITY_AT:
+            n = struct.unpack_from("=I", raw, _ACTIVITY_AT[(major, minor)])[0]
+            return None if n == 0xFFFFFFFF else n       # (all ones: this card does not count it)
+        if (major, minor) == (1, 9):
+            count, at = struct.unpack_from("=i", raw, 4)[0], 8
+            for _ in range(count):
+                enc, = struct.unpack_from("=Q", raw, at)
+                size, which, times = _VALUE_SIZE[(enc >> 20) & 0xF], (enc >> 10) & 0x3FF, enc & 0x3FF
+                if which == _MEM_ACTIVITY_ACC:
+                    n = int.from_bytes(raw[at + 8:at + 8 + size], "little")
+                    return None if n == (1 << 8 * size) - 1 else n
+                at += 8 + size * times
+    except (OSError, struct.error, IndexError):
+        pass
+    return None
 
 
 def proc_card_stats(pid: int, gpu_id: int) -> dict:

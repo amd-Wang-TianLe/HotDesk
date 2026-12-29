@@ -134,15 +134,17 @@ serial(b, [H4, W7, W8, W9], "E. 重启之后排队顺序没乱：按到门口的
 b.check("E. 停机期间来的、要一张空卡的任务，决策进程回来后立刻放行", bool(Q.result) and Q.result["t_loop0"] - t_up < 2.5,
         f"决策进程回来后 {Q.result['t_loop0'] - t_up:.2f} 秒开始算" if Q.result else "")
 res = ev("resumed")
-b.check("E. 决策进程重启时认回了已经在卡上的任务", bool(res) and res[-1]["adopted"] >= 1, str({k: res[-1][k] for k in ("adopted", "parked_calls")}) if res else "")
+b.check("E. 决策进程重启时认回了已经在卡上的那个任务；在门口等着的没有被当成在卡上", bool(res) and res[-1]["adopted"] == 1, str({k: res[-1][k] for k in ("adopted", "parked_calls")}) if res else "")
 
 # F. a container that HotDesk does not manage is using card 0
 plain = b.container("fx", gated=False)
 OUT = b.add("OUT", "py", plain, seconds=5.0)              # not gated: starts at once
-G0 = b.add("G0", "hip", f1, seconds=2.0, at=2.0)          # managed job, same card: must wait for the outsider
-G1 = b.add("G1", "asm", f2, seconds=2.0, device=1, at=2.0)   # managed job, other card: not affected
-h = b.start()
-b.wait(h)
+h0 = b.start([OUT])
+b.wait_for(lambda: any(e["cards"] for e in ev("external")), 20, 0.1)      # (it is on the card: Python needs two seconds to get there, or three)
+G0 = b.add("G0", "hip", f1, seconds=2.0)                  # managed job, same card: must wait for the outsider
+G1 = b.add("G1", "asm", f2, seconds=2.0, device=1)        # managed job, other card: not affected
+h = b.start([G0, G1])
+b.wait(h0 + h)
 b.check_results([OUT, G0, G1])
 b.check("F. 不归门卫管的容器在用第 0 张卡：要用这张卡的任务等它走了才上", bool(OUT.result and G0.result) and
         G0.result["t_loop0"] > OUT.result["t_loop0"] + OUT.result["loop_s"] - 0.05,

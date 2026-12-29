@@ -18,6 +18,10 @@ become free first. (Once a runtime has read the card list its job cannot change 
   F  a script that runs a helper to ask about the cards before it uses one itself (as scripts
      do that call rocminfo first): from its second run on the script is known to use cards and
      its helper to only ask - the helper never waits, the script waits when every card is busy
+  G  a command that works in pieces: each piece is given cards anew
+  T  a server never seen before that says in its command how many cards it uses: it waits for all of
+     them, longer than a program we know nothing about, and gets them at once; a short job uses a
+     card that has become free meanwhile
 """
 import json
 import os
@@ -25,13 +29,15 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "progs"))
+import py_dist  # noqa: E402
 from lib import HD, N, Bench, sh  # noqa: E402
 
 CAP, IDLE = 12, 15
 GATE = ("--start-wait-s", str(CAP), "--idle-lend-s", str(IDLE))
 b = Bench("s12_start", "卡不够时：任务在起运行库那一步等着（不占卡），卡一空就上")
 b.gate_start(*GATE)
-c1, c2, c3 = b.container("w1"), b.container("w2"), b.container("w3")
+c1, c2, c3 = b.container("w1"), b.container("w2"), b.container("w3", extra=("--shm-size", "8g"))
 b.referee_start()
 PROBE = ["python3", "/hd/tests/probes/q_all.py", "--only", "torch,hip"]
 
@@ -305,6 +311,33 @@ b.check("G. 第一个测试 1 张卡、第二个测试 4 个进程：按数到�
 b.check("G. 占卡的任务一结束它就上：四个进程一起开始算；紧接着的第三个测试（也是 4 张）不用等，结果都正确",
         len(tests[2]) == 4 and -0.05 <= g2_start - gx_end < 5.0 and max(r["t_loop0"] for r in tests[2]) - g2_start < 2.0 and len(tests[3]) == 4,
         f"占卡的任务结束后 {g2_start - gx_end:.2f} 秒开始算，四个进程前后差 {max(r['t_loop0'] for r in tests[2]) - g2_start:.2f} 秒" if tests[2] else "没有第二个测试的结果")
+
+# ---- T. a server that says itself how many cards it uses ------------------------------------------------------------
+t_t = time.time()
+TB = [b.add(f"TB{i}", "bin", (c1, c2)[i % 2], seconds=34.0 + 3.0 * i, device=0) for i in range(8)]          # they end one after another
+T = b.add("T", "dist", c3, iters=3000, at=1.0, argv=["python3", "/hd/tests/progs/py_dist.py", "--label", "T", "--tensor-parallel-size", "8", "--iters", "3000"])
+T.nproc = 8
+TS = b.add("TS", "hip", c1, seconds=2.0, device=0, at=38.0)
+h = b.start(TB + [T, TS])
+seen_waiting = b.wait_for(lambda: b.starting().get("T") == 8, timeout=60.0)
+b.at(48.0)
+held_then = {x for labs in b.occupied().values() for x in labs}
+b.wait(h, 200)
+b.check_results(TB + [TS])
+b.lap()
+sw, sg, _ = waits_of("T")
+tj = {e["job"] for e in b.events_list() if e["ev"] == "start_wait" and "--label T " in e.get("label", "")}
+took = sorted(e["t"] for e in b.events_list() if e["ev"] == "card_taken" and e["job"] in tj)
+later = max((min(e.get("waited") or 0.0, e["t"] - took[0]) for e in b.events_list() if e["ev"] == "pass" and e["job"] in tj and took and e["t"] > took[0]), default=0.0)
+last_end = max(end_of(j) for j in TB)
+b.check("T. 命令里写着 --tensor-parallel-size 8 的服务，第一次见：按它写的等 8 张空卡，不是只等没见过的程序那么久；等的时候一张卡也不占",
+        seen_waiting and len(sw) == 1 and sw[0]["needs"] == 8 and sw[0].get("how") == "as it says itself" and "T" not in held_then and len(sg) == 1 and sg[0]["waited"] > CAP,
+        f"等了 {sg[0]['waited']:.1f} 秒（没见过的程序最多等 {CAP} 秒）；等的时候卡上是 {sorted(held_then)}" if sg else f"{sw[:1]}")
+b.check("T. 最后一张卡一空出来，8 张一次拿够，之后没有再等过卡；8 个进程的结果都正确",
+        T.rc == 0 and len(T.parts) == 8 and all(p.get("checksum") == py_dist.reference(8, 1 << 22, 3000) for p in T.parts.values())
+        and len(took) == 8 and took[0] > last_end - 0.5 and took[-1] - took[0] < 3.0 and later < 0.05,
+        f"最后一个单卡任务算完 {took[0] - last_end:.1f} 秒后拿到第一张，8 张前后 {took[-1] - took[0]:.2f} 秒，拿到第一张以后最多等过 {later:.2f} 秒；exit {T.rc}" if took else f"exit {T.rc} {T.err[-200:]}")
+b.check("T. 它在等的时候，先空出来的卡没有闲着：后来的短任务先用一下，不耽误它", bool(TS.result) and end_of(TS) < last_end, f"短任务在最后一张卡空出来之前 {last_end - end_of(TS):.1f} 秒就算完了")
 
 # ---- E. every card held by a job that does nothing: the waiting job borrows one ----------------------------------
 its2 = b.iters_for("hip", 2.0)

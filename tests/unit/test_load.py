@@ -55,6 +55,11 @@ l2 = summarize([{"t": 950, "ev": "lent", "job": "L", "card_index": 2}, {"t": 980
 l3 = summarize([{"t": 850, "ev": "lent", "job": "L", "card_index": 2}], st2, now, W)
 check("a lent card does not count as taken while it is lent", l1["per_card_held_pct"] == {2: 30.0} and l2["per_card_held_pct"] == {2: 50.0}
       and l3["per_card_held_pct"] == {2: 0.0}, f"{l1['per_card_held_pct']} {l2['per_card_held_pct']} {l3['per_card_held_pct']}")
+b1 = summarize([{"t": 920, "ev": "pass", "job": "B", "card_index": 2, "waited": 0.0}, {"t": 930, "ev": "off", "job": "B", "cards": [2], "why": "owner"},
+                {"t": 930, "ev": "lent", "job": "B", "card_index": 2}, {"t": 950, "ev": "back", "job": "B", "cards": [2], "off_s": 20.0},
+                {"t": 950, "ev": "returned", "job": "B", "card_index": 2}, {"t": 970, "ev": "card_free", "job": "B", "card_index": 2, "held_s": 50.0}], None, now, W)
+check("a job that borrowed a card and had to stand aside for its owner: that time is waiting, not running", b1["wait_share_pct"] == 40.0 and b1["wait_max_s"] == 20.0,
+      str((b1["wait_share_pct"], b1["wait_max_s"])))
 # two agents in the window: X waited 20 s in two jobs (10 s each), Y never waited; job names carry the container
 ag = [{"t": 905, "ev": "job_new", "job": "c1:s1", "agent": "c1:h7"}, {"t": 920, "ev": "pass", "job": "c1:s1", "waited": 10.0},
       {"t": 930, "ev": "card_free", "job": "c1:s1", "card_index": 0, "held_s": 10.0},

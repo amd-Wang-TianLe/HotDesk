@@ -2,6 +2,14 @@
 
 Rules
   * A job occupies exactly the cards its processes have asked for. Nothing is declared up front.
+  * A job of several processes gets its first cards together or not at all: when the first of them asks, the
+    others are given a moment to come too (``others`` of them are expected), and then either all the cards they
+    asked for are free and all of them go ahead, or none does and the job holds nothing while it waits. In real use
+    the processes of 6,489 multi-card jobs came within 1.0 s of each other in 99.9 % of the cases (half of them within
+    0.01 s), and before this rule 157 jobs sat on some of their cards for more than five seconds waiting for the
+    rest, 162 minutes in all.
+  * A card that such a job waits for is not left empty meanwhile: a later job may use it if it is expected to be
+    done before the waiting job's other cards are free.
   * One job per card at a time. A second process of the job that already has the card walks in.
   * First come, first served, per card.
   * While a job is collecting its cards (it got one less than ``settle_s`` ago, or it waits for
@@ -34,6 +42,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 ACTIVE, LENT = "active", "lent"
+GATHER_S = 1.0             # the processes of one job: how long after the last one to come the next is still waited for
+GATHER_MAX_S = 3.0         # ... and how long after the first at the most
 
 
 @dataclass
@@ -65,6 +75,9 @@ class PJob:
     shared_with: set = field(default_factory=set)
     waited: float = 0.0
     expect: int = 0                                   # cards this kind of job used before (0 = not known)
+    others: int = 0                                   # processes of it that are expected to come to the door besides the first
+    t_ask: float = 0.0                                # when the first of them came, and
+    t_last: float = 0.0                               # the last so far
 
 
 class Policy:
@@ -76,6 +89,12 @@ class Policy:
         self.kept: dict = {}                             # card -> the job it is on its way to (set by the daemon)
         self.jobs: dict[tuple, PJob] = {}
         self.settle_s, self.deadlock_s = settle_s, deadlock_s
+        self.usual = lambda key: None                    # how long this kind of job kept a card before (the daemon knows)
+        self.typical = lambda: 30.0                      # ... and jobs in general
+        self.room = lambda key, card: True               # does it fit beside the jobs whose memory is on the card?
+        self.halted = lambda key, card, pid: False       # is the job on the card, but its work off it at this moment?
+        self.due: dict = {}                              # card -> the stuck job that is to get it back, together with its other ones
+        self.outside: dict = {}                          # card used from outside -> since when
         self._order = self._seq = 0
         self._cycle_since: dict[frozenset, float] = {}
         self.log = log or (lambda ev, **kw: None)
@@ -98,10 +117,15 @@ class Policy:
     def holds(self, key, card) -> bool:
         return key in self.present.get(card, {})
 
+    def waits_for(self, j: PJob) -> set:
+        """The cards a job waits for that it is not on. (A further process of a job whose work is off the card waits as well,
+        but for its own job to go on: that keeps nobody else from the card.)"""
+        return {r.card for r in j.parked.values() if not self.holds(j.key, r.card)}
+
     def assembling(self, j: PJob, now: float) -> bool:
         if not j.cards:
             return False
-        if j.parked:
+        if self.waits_for(j):
             return True
         if j.expect and len(j.cards) >= j.expect:
             return False                                 # it has what it needed last time: no need to hold others back
@@ -111,10 +135,10 @@ class Policy:
         """Should jobs that hold nothing stand back for this job right now? Yes for a moment after
         each card it gets (its other processes are on their way), and while it waits for a card
         nobody is on (the card's memory is still being cleared: it gets it in a moment). Not while
-        it waits behind a job that is using the card."""
+        it waits behind a job that is using the card, or for one whose idle owner leaves it no room."""
         if not j.cards:
             return False
-        if any(not self.blockers(j.key, r.card) and r.card not in self.external for r in j.parked.values()):
+        if any(not self.blockers(j.key, c) and c not in self.external and self.fits(j.key, c) and not self.is_due(j.key, c, now) for c in self.waits_for(j)):
             return True
         if j.expect and len(j.cards) >= j.expect:
             return False                                 # it has what it needed last time
@@ -125,17 +149,61 @@ class Policy:
         if j is not None:
             j.expect = cards
 
-    def _eligible(self, j: PJob, card: int, now: float) -> bool:
+    def together(self, j: PJob) -> set:
+        """The cards a job that has none yet has asked for so far, when more than one of its processes is on its way:
+        it gets all of them at once or none."""
+        return {r.card for r in j.parked.values()} if not j.cards and (j.others or len(j.parked) > 1) else set()
+
+    def gathering(self, j: PJob, now: float) -> bool:
+        """Are processes of this job still on their way to the door?"""
+        return not j.cards and len({r.pid for r in j.parked.values()}) < j.others + 1 \
+            and now < min(j.t_last + GATHER_S, j.t_ask + GATHER_MAX_S)
+
+    def fits(self, key, card) -> bool:
+        """The job is on the card, nobody else is, or it fits beside those that are."""
+        return not self.present[card] or key in self.present[card] or self.room(key, card)
+
+    def done_before(self, key, want, other, now: float) -> bool:
+        """Is job ``key`` expected to be done before the last of the cards ``want`` can be used by job ``other``?"""
+        typical, u = self.typical(), self.usual(key)
+        rest = [self.free_in(c, other, now, self.usual, typical, waiting=False) for c in want
+                if self.blockers(other, c) or c in self.external or not self.fits(other, c)]
+        return bool(rest) and (typical if u is None else u) <= max(rest)
+
+    def may_slip(self, j: PJob, older: PJob, now: float) -> bool:
+        """May job ``j`` use a free card that ``older`` waits for together with others? Yes if ``j`` is expected to be done
+        before the last of those others is free: ``older`` cannot use the card before that anyway."""
+        want = self.together(older)
+        return len(want) > 1 and not self.gathering(older, now) and self.done_before(j.key, want, older.key, now)
+
+    def is_due(self, key, card, now: float) -> bool:
+        """A stuck job is to get this card back for another chance, all its cards at once. Does ``key`` have to leave it alone?
+        Not if it is expected to be done before the last of them is free."""
+        k = self.due.get(card, key)
+        return k != key and not self.done_before(key, [c for c, x in self.due.items() if x == k], k, now)
+
+    def _eligible(self, j: PJob, card: int, now: float, pid: int) -> bool:
         if card not in self.present:
             return True                                  # not a card we manage: never hold anyone
         if self.holds(j.key, card):
-            return True
+            return not self.halted(j.key, card, pid)     # (its own card - unless somebody else computes there just now)
+        want = self.together(j)
+        if want:
+            return not self.gathering(j, now) and all(self._free_for(j, c, now) for c in want)
+        return self._free_for(j, card, now)
+
+    def _free_for(self, j: PJob, card: int, now: float) -> bool:
         if card in self.external or card in self.hold or self.blockers(j.key, card):
             return False
-        ahead = [k for k in self.jobs.values() if k is not j and k.order < j.order
-                 and any(r.card == card for r in k.parked.values())]
+        if not self.fits(j.key, card):
+            return False                                 # lent, but not enough memory left beside its owner for this job
+        if self.is_due(j.key, card, now):
+            return False
+        ahead = [k for k in self.jobs.values() if k is not j and k.order < j.order and card in self.waits_for(k)
+                 and self.fits(k.key, card) and not self.is_due(k.key, card, now)]      # (who cannot have it now keeps nobody from it)
         if any(k.cards for k in ahead):
             return False                                 # a job that holds cards and came for this one earlier grows first
+        ahead = [k for k in ahead if not self.may_slip(j, k, now)]
         if j.cards:                                      # already holds something: goes before newcomers
             return True
         if card in self.kept:                            # on its way to a job: that job only. Its cards were free
@@ -154,15 +222,20 @@ class Policy:
         p.pids.add(pid)
 
     # ---- events from the daemon ------------------------------------------------------------
-    def request(self, key, pid: int, card: int, now: float, label: str = "", expect: int = 0) -> bool:
+    def request(self, key, pid: int, card: int, now: float, label: str = "", expect: int = 0, others: int = 0) -> bool:
         """A process of job ``key`` wants to use ``card``. True: go ahead. False: it must wait
-        (the daemon keeps its call parked and asks ``poll`` again later)."""
+        (the daemon keeps its call parked and asks ``poll`` again later). ``others``: so many further processes of
+        the job have not been at the door yet and are expected there."""
         j = self._job(key, now, label)
         if expect:
             j.expect = expect
         if card not in self.present:
             return True
-        if self._eligible(j, card, now):
+        if not j.cards:                                  # its first cards: for all of its processes, or for none
+            if not j.parked:
+                j.t_ask, j.others = now, others
+            j.t_last = now
+        if not self.together(j) and not (others and not j.cards) and self._eligible(j, card, now, pid):
             self._grant(j, pid, card, now)
             return True
         if (pid, card) not in j.parked:
@@ -213,27 +286,30 @@ class Policy:
             self.jobs.pop(j.key, None)
             self.log("job_done", job=j.key)
 
-    def free_in(self, card: int, key, now: float, usual=lambda k: None, typical: float = 30.0) -> float:
+    def free_in(self, card: int, key, now: float, usual=lambda k: None, typical: float = 30.0, waiting: bool = True) -> float:
         """A guess at how many seconds from now ``card`` will be free for a newcomer ``key``: what its
         occupant still needs, plus the time of every job already waiting for it. ``usual(job)`` is how
         long that kind of job kept a card last time (None: not seen before). An occupant not seen
         before is taken to need as long again as it has had; one that is past its usual time, as
         long again as it is overdue. Only a guess - it decides which busy card a newcomer is put
-        behind, never whether a job may run."""
-        left = 0.0
+        behind, never whether a job may run. ``waiting`` False: only the occupant's own rest.
+        An idle occupant counts as well when the newcomer does not fit beside it."""
+        left = max(0.0, now - self.outside.get(card, now)) if card in self.external else 0.0
+        beside = self.fits(key, card) if card in self.present else True
         for k, p in self.present.get(card, {}).items():
-            if k == key or p.state != ACTIVE:
+            if k == key or (p.state != ACTIVE and beside):
                 continue
             had, u = max(0.0, now - p.since), usual(k)
             left = max(left, had if u is None else abs(u - had))
-        for j in self.jobs.values():
-            if j.key != key and any(r.card == card for r in j.parked.values()):
+        for j in self.jobs.values() if waiting else ():
+            if j.key != key and card in self.waits_for(j):
                 u = usual(j.key)
                 left += typical if u is None else u
         return left
 
-    def set_external(self, cards) -> None:
+    def set_external(self, cards, now: float = 0.0) -> None:
         cards = set(cards) & set(self.cards)
+        self.outside = {c: self.outside.get(c, now) for c in cards}
         if cards != self.external:
             self.log("external", cards=sorted(cards))
             self.external = cards
@@ -257,7 +333,7 @@ class Policy:
                 j = self.jobs.get(r.key)
                 if j is None or (r.pid, r.card) not in j.parked:
                     continue
-                if self._eligible(j, r.card, now):
+                if self._eligible(j, r.card, now, r.pid):
                     del j.parked[(r.pid, r.card)]
                     self._grant(j, r.pid, r.card, now)
                     j.waited += now - r.t0
@@ -271,7 +347,7 @@ class Policy:
         edges = {}
         for j in self.jobs.values():
             if j.cards and j.parked:
-                edges[j.key] = {b for r in j.parked.values() for b in self.blockers(j.key, r.card)}
+                edges[j.key] = {b for c in self.waits_for(j) for b in self.blockers(j.key, c)}
         cyc = _find_cycle(edges)
         live = {frozenset(cyc)} if cyc else set()
         for k in list(self._cycle_since):
@@ -288,7 +364,7 @@ class Policy:
         out = []
         for (pid, card), r in list(j.parked.items()):
             others = [b for b in self.blockers(j.key, card) if b in fs]
-            if not others:
+            if not others or self.holds(j.key, card):
                 continue
             del j.parked[(pid, card)]
             self._grant(j, pid, card, now, shared=True)
