@@ -55,7 +55,8 @@ ROOM_S = 0.05                      # for how long the answer to "does this job f
 MEM_RUNS, MEM_SEEN = 50, 5         # a program's memory: the last so many runs are remembered; so few say nothing about a new command
 SEEMS_S = 3.0                       # a process from before our time that only has memory on a card, no queue, and does not wait at its door for so long: it is on it
 SETTLED_S = 120.0                  # a job never seen before that has been on its card this long has the memory it wants
-CALM_LINGER_S = 5.0                # a job that computed this short a time ago still counts as computing (CPUs, see calm)
+CALM_LINGER_S = 2.0                # a job that computed this short a time ago still counts as computing (CPUs, see calm; it is looked at once a
+                                   # second, and when it goes on that is seen at once, see wakes)
 ACCOUNT_S = 5.0                    # how often the CPU use of everybody else is read while a job computes
 BUSY_LAUNCHES = 1000                # a job that launches so many kernels a second computes, though none may be there whenever we look (loading: under 100)
 NOISE_CORES = 1.0                  # fewer cores than this are not worth a line in that record
@@ -315,6 +316,9 @@ class Daemon:
         self.fence = None                             # keeps containers without a job on a card to some of the CPUs (quiet.Fence)
         self.fenced, self.cgdirs, self.ledgers, self.cpu_before = False, {}, {}, None
         self.busy_s: dict = {}                        # job key -> seconds it has computed so far
+        self.woke: dict = {}                          # job key -> when it launched something after it had been quiet (wakes) ...
+        self.long_at: dict = {}                       # ... which is seen here: (a card of it, the positions of its queues there)
+        self.t_long = 0.0
         self.t_calm = self.t_looked = self.t_account = self.t_told = 0.0
         self.told = None                              # what the containers' files say about waiting (tell); None: nobody knows
         self.short: dict = {}                         # thread -> an allocation that waits until there is room beside another job
@@ -347,6 +351,7 @@ class Daemon:
                     self.had[(first, kw["card"])] = self.held_by(first, kw["card"])
         if ev == "returned":                            # it uses its card again: whether it is lent to anybody is asked anew next time
             self.open_to_all.discard((kw.get("job"), kw.get("card")))
+            self.wakes(kw.get("job"), time.monotonic())
         if ev == "card_free":                           # the job left this card: forget what we watched of it there
             on = (kw.get("job"), kw.get("card"))
             self.act.pop(on, None)
@@ -379,6 +384,7 @@ class Daemon:
             self.tries.pop(kw.get("job"), None)
             self.ended.discard(kw.get("job"))
             self.busy_s.pop(kw.get("job"), None)
+            self.woke.pop(kw.get("job"), None)
             led = self.ledgers.pop(kw.get("job"), None)
             if led is not None:                         # who used the CPUs while it computed (`hotdesk quiet` prints it)
                 self.event("quiet", job=kw["job"], container=(info or {}).get("container"), name=(info or {}).get("name"), label=(info or {}).get("label", "")[:160],
@@ -2800,8 +2806,34 @@ class Daemon:
     # ---- CPUs: calm for whoever computes on a card, and a record of who was not
     def computing(self, now: float) -> set:
         """Jobs that are computing on a card, or were a moment ago."""
-        return {k for (k, c), t in self.tracks.items() if now - t.moved < CALM_LINGER_S and t.looks > 1 and (k, c) not in self.off
-                and k in self.policy.jobs and self.policy.present[c].get(k) is not None and self.policy.present[c][k].state == ACTIVE}
+        here = lambda k, c: (k, c) not in self.off and self.policy.present[c].get(k) is not None and self.policy.present[c][k].state == ACTIVE      # noqa: E731
+        return {k for (k, c), t in self.tracks.items() if now - t.moved < CALM_LINGER_S and t.looks > 1 and k in self.policy.jobs and here(k, c)} \
+            | {k for k, t in self.woke.items() if now - t < CALM_LINGER_S and k in self.policy.jobs and any(here(k, c) for c in self.policy.jobs[k].cards)}
+
+    def wakes(self, key: tuple, now: float) -> None:
+        """This job has just launched something. When it is one that has computed for long the others stand back now, not at the next look
+        at the cards (once a second): the first answer to a request takes a quarter of a second, all of it spent on the CPUs as well."""
+        if self.fence is not None and self.busy_s.get(key, 0.0) >= self.cfg.calm_after_s:
+            self.woke[key] = now
+            if not self.fenced:
+                self.t_calm = 0.0
+
+    def long_ones(self, now: float) -> None:
+        """While nobody has to stand back: does a job that has computed for long, and is quiet, launch something? (One card of each is
+        looked at: a server hands a request to all of its cards.)"""
+        if self.fenced or self.fence is None or not self.busy_s:
+            self.long_at.clear()
+            return
+        if now - self.t_long < 0.02:
+            return
+        self.t_long, at = now, {}
+        for key in [k for k, s in self.busy_s.items() if s >= self.cfg.calm_after_s and k in self.policy.jobs]:
+            card = min((c for c in self.policy.jobs[key].cards if self.policy.present[c][key].state == ACTIVE and (key, c) not in self.off), default=None)
+            if card is not None:                        # (while its cards are lent watch_owners does this)
+                at[key] = card, self.launched(key, card)
+                if key in self.long_at and self.long_at[key][0] == card and self.long_at[key] != at[key]:
+                    self.wakes(key, now)
+        self.long_at = at
 
     def in_use(self, key: tuple) -> bool:
         """Does this job use a card, or has it the first call on one (a server that has nothing to do must not find its CPUs taken when
@@ -2844,6 +2876,7 @@ class Daemon:
                     self.busy_s[k] = self.busy_s.get(k, 0.0) + 1.0
         jobs = {k for k in jobs if self.busy_s.get(k, 0.0) >= self.cfg.calm_after_s}
         on = {k[0] for k in self.policy.jobs if self.in_use(k)}
+        with_job = {k[0] for k in self.policy.jobs} | {w["key"][0] for w in self.starts}      # (on a card, off it, or waiting for one)
         if jobs and {k[0] for k, j in self.policy.jobs.items() if j.cards} <= set(self.front.containers()):      # (one whose container we
                                                         # cannot tell: it might be the one we confine)
             if not self.fence.was:                      # on the socket that has fewest of their cards
@@ -2856,6 +2889,7 @@ class Daemon:
                 cg = self.cgroup_dir(c)
                 if cg and c not in on:
                     self.fence.confine(cg)
+                    self.fence.weigh(cg, c not in with_job)
                 elif cg:
                     self.fence.release(cg)
         elif self.fence.asked():
@@ -3264,6 +3298,7 @@ class Daemon:
                 self.tried("letting allocations go on", self.poll_short, now)
             self.tried("looking for work of those that are off", self.look_for_work, now)
             self.tried("watching the holders", self.watch, now)
+            self.tried("seeing long jobs wake", self.long_ones, now)
             self.tried("keeping the CPUs calm", self.calm, now)
             self.tried("accounting for the CPUs", self.account, now)
             self.mark_kept(now)

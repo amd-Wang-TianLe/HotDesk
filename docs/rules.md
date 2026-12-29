@@ -172,7 +172,7 @@ its cards like this while somebody waits.
 
 **CPUs.** While a job computes on a card and has done so for a minute altogether (`--calm-after-s`;
 time in which it only loads does not count, so the usual short test never gets there),
-the managed containers none of whose jobs is using a card share an eighth of the machine's CPUs
+the managed containers none of whose jobs is using a card share a twentieth of the machine's CPUs
 (`--background-cpus`), on the socket with fewer computing cards; on Intel processors that can limit
 cache and memory bandwidth (resctrl) they get the smallest share of both. Everything is as it was as
 soon as no such job computes, and for a single container as soon as a job of it is on a card. (A guest that

@@ -1188,17 +1188,33 @@ continued.clear()
 d, v = machine()
 S = ("srv", "s", "server")
 d.jobinfo[S] = {"container": "srv", "sig": "x", "program": "x", "agent": "?", "label": "server"}
-confined = {}
-d.fence = types.SimpleNamespace(was=confined, cpus="8-15", use=lambda cpus: None, confine=lambda cg: confined.setdefault(cg, 1), release=lambda cg: confined.pop(cg, None), release_all=confined.clear,
+confined, last = {}, {}
+d.fence = types.SimpleNamespace(was=confined, cpus="8-15", use=lambda cpus: None, weigh=last.__setitem__, confine=lambda cg: confined.setdefault(cg, 1), release=lambda cg: confined.pop(cg, None), release_all=confined.clear,
                                 asked=lambda: list(confined))
 d.front = types.SimpleNamespace(containers=lambda: ["srv", "box1", "box2"])
 d.cgroup_dir, d.cores, d.n_background, d.socket_of = (lambda c: "/cg/" + c), [(0, {0}), (1, {8})], 1, {}
+
+
+def quick(seconds):
+    """The daemon's loop, fifty times a second and more: how long until the others stand back?"""
+    t = clock[0]
+    for _ in range(int(seconds * 100)):
+        clock[0] += 0.01
+        if d.lent_out:
+            d.watch_owners(clock[0])
+        d.watch(clock[0])
+        d.long_ones(clock[0])
+        d.calm(clock[0])
+        if confined:
+            return clock[0] - t
+    return None
 
 
 def calm(seconds, each):
     for _ in range(int(seconds / 0.6) + 1):                 # (it looks twice a second: a little more than that, whatever the clock's last digits)
         each()
         go(d, 0.6)
+        d.long_ones(clock[0])
         d.calm(clock[0])
 
 
@@ -1238,8 +1254,16 @@ v.p[(1, 100)][0], v.p[(1, 100)][4] = 100, 0
 v.p[(1, 100)][0] = 0
 calm(8, lambda: None)
 check("when it pauses they have all CPUs again", not confined)
+check("... for as long as it does nothing", quick(3) is None)
+computes()
+t = quick(3)
+check("... and stand back within a few hundredths of a second when it goes on", t is not None and t <= 0.05 and set(confined) == {"/cg/box1", "/cg/box2"}, str(t))
 calm(2, computes)
-check("... and stand back at once when it goes on", set(confined) == {"/cg/box1", "/cg/box2"})
+check("... for as long as it computes", set(confined) == {"/cg/box1", "/cg/box2"})
+v.p[(1, 100)][0], v.p[(1, 100)][4] = 0, v.p[(1, 100)][3]
+calm(8, lambda: None)
+check("(quiet again: they have them again, and what it launched last is no news)", not confined and quick(3) is None, str(confined))
+calm(2, computes)
 d.front = types.SimpleNamespace(containers=lambda: ["box1", "box2", "?"])
 calm(1, computes)
 check("a job on a card whose container we cannot tell - it may be any of them: nobody is confined", not confined, str(confined))
@@ -1258,6 +1282,7 @@ check("a guest computes for long on the card of a server that does nothing: neit
 calm(2, computes)
 check("the server goes on: the guest waits for its turn, what else runs in its container stands back like the rest", on(d, 100) == {"server": ACTIVE, "guest": LENT}
       and set(confined) == {"/cg/box1", "/cg/box2"}, str((on(d, 100), confined)))
+check("... but on the CPUs that are left a container without any job for a card comes last", last["/cg/box1"] is False and last["/cg/box2"] is True, str(last))
 
 # ---- the daemon is replaced while cards are lent ------------------------------------------------------------------------
 

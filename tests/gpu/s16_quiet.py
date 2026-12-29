@@ -11,6 +11,7 @@ of the default minute.)
   C  somebody HotDesk does not manage uses 24 cores for a while: `hotdesk quiet` says who, how many, from when to when
   D  the daemon is killed while containers are confined: the next one lets them go
   E  a container whose job is a guest on somebody's card and waits for its turn is confined like the others while the owner computes
+  F  a job that has computed for long pauses, and goes on: the others stand back at once
 """
 import json
 import os
@@ -81,19 +82,23 @@ m0, m1 = (st.median(free) - 1) * 100 if free else 99, (st.median(kept) - 1) * 10
 b.notes["steps"] = {"without_rule_pct": pct(free), "with_rule_pct": pct(kept), "cpus_of_the_others": [seen0, seen1]}
 b.check("A. 没有这条规则时，旁边 4 个容器编译确实拖慢它（对照有效）", m0 > 2.0, f"每步慢 {m0:.1f}%（各次 {pct(free)}），那时它们能用 {max(seen0)} 个核")
 b.check("A. 有这条规则时，旁边 4 个容器在编译，它每步的耗时和它们停着时相差不到 2%", abs(m1) < 2.0, f"差 {m1:+.1f}%（各次 {pct(kept)}），那时它们合起来能用 {max(seen1)} 个核")
-b.check("A. 它们没有被停住，编译照常进行", all((j.result or {}).get("compiled", 0) > 0 for j in b.jobs if j.label.startswith("L1")),
+done = [sum((j.result or {}).get("compiled", 0) for j in b.jobs if j.label.startswith("L1") and j.container == c) for c in others]      # (on a twentieth of the CPUs: not in every turn of 7 s)
+b.check("A. 它们没有被停住，编译照常进行：每个容器都编出了东西", len(done) == 4 and min(done) > 0,
         f"各次共编译 {sum((j.result or {}).get('compiled', 0) for j in b.jobs if j.label.startswith('L1'))} 个（没有规则时 {sum((j.result or {}).get('compiled', 0) for j in b.jobs if j.label.startswith('L0'))} 个）")
 
 # ---- B -------------------------------------------------------------------------------------------------------------------
 b.check("B. 它算完以后，别的容器又能用全部的核", b.wait_for(lambda: all(len(cpus_of(c)) == ALL for c in others), 15), str([len(cpus_of(c)) for c in others]))
 sh(["docker", "exec", "-d", others[0], "taskset", "-c", "1,3", "sleep", "300"])
 time.sleep(0.5)
+weight = lambda c: sh(["sudo", "-n", "sh", "-c", f"cat /sys/fs/cgroup/system.slice/docker-{sh(['docker', 'inspect', '-f', '{{.Id}}', c]).stdout.strip()}.scope/cpu.weight"]).stdout.strip()      # noqa: E731
+usual = [weight(c) for c in others]
 mask = lambda: sh(["docker", "exec", others[0], "sh", "-c", "grep Cpus_allowed_list /proc/$(pgrep -n -x sleep)/status"]).stdout.split()[-1:]
 before = mask()
 K = b.add("K", "steps", job, iters=0, argv=["python3", "/hd/tests/progs/py_steps.py", "--label", "K", "--device", "0", "--seconds", "14"])
 h = b.start([K])
 in_time = b.wait_for(lambda: len(cpus_of(others[1])) < ALL, 30)
 during = mask()
+last = [weight(c) for c in others]
 own = b.add("OWN", "hip", others[1], seconds=3.0, device=1)
 h2 = b.start([own])
 got_all = b.wait_for(lambda: len(cpus_of(others[1])) == ALL, 20, 0.05)
@@ -104,6 +109,8 @@ b.wait_for(lambda: len(cpus_of(others[0])) == ALL, 15)
 mine = {e["job"] for e in evs("job_new") if "--label OWN " in e.get("label", "") + " "}
 first = min((e["t"] for e in evs("card_taken") if e["job"] in mine), default=0)
 b.check("B. 被限着的容器自己有任务上卡：马上能用全部的核", in_time and got_all and bool(first) and t_all - first < 0.5, f"上卡后 {t_all - first:.2f} 秒" if first else "")
+b.check("B. 限着的时候，没有显卡任务的容器在剩下的那几个核上排在最后；放开以后权重也恢复", len(set(usual)) == 1 and usual[0] not in ("", "1") and set(last) == {"1"} and b.wait_for(lambda: [weight(c) for c in others] == usual, 5, 0.3),
+        f"权重 {usual} → {last} → {[weight(c) for c in others]}")
 b.check("B. 程序自己绑过的核，限过再放开以后还是原来那几个", before == ["1,3"] and mask() == before, f"之前 {before}，限着时 {during}，之后 {mask()}")
 
 # ---- C -------------------------------------------------------------------------------------------------------------------
@@ -134,7 +141,7 @@ sh(["sudo", "-n", "pkill", "-KILL", "-f", "hotdesk daemon"])
 time.sleep(0.5)
 still = len(cpus_of(others[2]))
 b.gate_start("--background-cpus", "0", keep_events=True)
-b.check("D. 限着核的时候决策进程被强杀：新起的把它们放开", still < ALL and b.wait_for(lambda: all(len(cpus_of(c)) == ALL for c in others), 5), f"被杀时 {still} 个核，之后 {[len(cpus_of(c)) for c in others]}")
+b.check("D. 限着核的时候决策进程被强杀：新起的把它们放开", still < ALL and b.wait_for(lambda: all(len(cpus_of(c)) == ALL for c in others) and [weight(c) for c in others] == usual, 5), f"被杀时 {still} 个核，之后 {[len(cpus_of(c)) for c in others]}，权重 {[weight(c) for c in others]}")
 b.wait(h, 60)
 
 # ---- E -------------------------------------------------------------------------------------------------------------------
@@ -165,6 +172,13 @@ b.wait(h, 90)
 b.check_results([GU])
 b.check("E. 借卡的任务被拿下来等着的时候，它的容器和别的容器一样只用一部分核；它接着算了就放开；主人的容器一直不限", at_work == ALL and waiting and again and OW.rc == 0 and GU.rc == 0
         and not [e for e in b.events_list() if e["ev"] == "error"], f"借到卡在算时 {at_work} 个核，等着时少了 {waiting}，接着算后恢复 {again}")
+
+# ---- F. nobody else on its card; it pauses, everybody has all CPUs again, and it goes on ------------------------------------
+OF = owner("OF", 4, 3, its, "--gap", "9")
+b.run(jobs=[OF], timeout=90)
+calm = [e["t"] for e in evs("calm")]
+late = [min([t - r["t0"] for t in calm if t > r["t0"] - 0.05], default=99.0) for r in (OF.result or {}).get("rounds", [])[1:]]
+b.check("F. 它歇了 9 秒（这时别人又能用全部的核），又开始算：别人马上又让开，不用等下一次查看", OF.rc == 0 and len(late) == 2 and max(late) < 0.3, f"它开始算以后 {[round(x * 1000) for x in late]} 毫秒")
 errs += evs("error")
 b.check("整个过程门卫没有报过内部错误", not errs, str(errs[:2]) if errs else "")
 b.cleanup()

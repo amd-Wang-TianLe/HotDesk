@@ -6,6 +6,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+import tidy  # noqa: E402,F401
 from hotdesk import quiet as q  # noqa: E402
 
 ok = True
@@ -42,13 +43,42 @@ def write(path, text):
 read = lambda p, d="": files.get(p, d)                     # noqa: E731
 f = q.Fence({3, 7, 11, 15}, state, read=read, write=write, bound=lambda cg: {})
 check("a container is confined", f.confine("/cg/a") and files["/cg/a/cpuset.cpus"] == "3,7,11,15")
-check("... after what it was before has been written down", on_disk_first[0] == {"/cg/a": ["", "0-15", "3,7,11,15", {}]}, str(on_disk_first))
+check("... after what it was before has been written down", on_disk_first[0] == {"/cg/a": ["", "0-15", "3,7,11,15", {}, None]}, str(on_disk_first))
 n = len(on_disk_first)
 check("... once: nothing is written while it is as it should be", f.confine("/cg/a") and len(on_disk_first) == n)
 f.confine("/cg/b")
 check("a container that cannot be confined is not remembered as confined", not f.confine("/cg/gone") and "/cg/gone" not in f.was and "/cg/gone" not in json.load(open(state)))
 f.release("/cg/b")
 check("a container is put back as it was (it had a CPU list of its own)", files["/cg/b/cpuset.cpus"] == "0-31" and list(f.was) == ["/cg/a"])
+files.update({"/cg/w/cpuset.cpus": "", "/cg/w/cpuset.cpus.effective": "0-15", "/cg/w/cpu.weight": "250"})
+f.confine("/cg/w")
+n = len(on_disk_first)
+f.weigh("/cg/w", True)
+check("a container that has nothing to do with the cards comes last on those CPUs; what its weight was is written down first", files["/cg/w/cpu.weight"] == "1" and on_disk_first[n]["/cg/w"][4] == "250", str(on_disk_first[n:]))
+n = len(on_disk_first)
+f.weigh("/cg/w", True)
+check("... once", len(on_disk_first) == n)
+f.weigh("/cg/w", False)
+check("... until it gets a job for a card", files["/cg/w/cpu.weight"] == "250" and json.load(open(state))["/cg/w"][4] is None)
+f.weigh("/cg/w", True)
+f.release("/cg/w")
+check("... or is let go", files["/cg/w/cpu.weight"] == "250" and files["/cg/w/cpuset.cpus"] in ("", "0-15"), str(files))
+files["/cg/w/cpuset.cpus"] = ""
+f.confine("/cg/w")
+f.weigh("/cg/w", True)
+files["/cg/w/cpu.weight"] = "500"                          # `docker update --cpu-shares` meanwhile
+f.release("/cg/w")
+check("a weight that somebody has given it since is left alone", files["/cg/w/cpu.weight"] == "500", files["/cg/w/cpu.weight"])
+files["/cg/w/cpuset.cpus"], files["/cg/w/cpu.weight"] = "", "100"
+f.confine("/cg/w")
+f.weigh("/cg/w", True)
+left = json.load(open(state))
+with open(state + ".left", "w") as g:
+    json.dump({"/cg/w": left["/cg/w"], "/cg/gone": ["", "0-15", "3", {}]}, g)      # (the second as an older version wrote it)
+q.restore_leftovers(state + ".left", read=read, write=write)
+check("the daemon is killed: the next one gives it its weight and its CPUs back", files["/cg/w/cpu.weight"] == "100" and files["/cg/w/cpuset.cpus"] == "0-15", str(files))
+del f.was["/cg/w"]
+f._save()
 f.confine("/cg/b")
 files["/cg/b/cpuset.cpus"] = "0-9"                         # `docker update --cpuset-cpus 0-9` meanwhile
 f.confine("/cg/b")

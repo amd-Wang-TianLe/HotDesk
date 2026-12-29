@@ -135,12 +135,23 @@ def bind_again(bound: dict) -> None:
                 pass
 
 
+LAST = "1"                                            # cpu.weight of a container that comes after everybody else (the usual one has 100)
+
+
+def weight_back(cg: str, was: list, read=_read, write=_write) -> None:
+    """The container's weight as it was - unless somebody has given it another one since (`docker update --cpu-shares`)."""
+    if was[4] is not None and read(cg + "/cpu.weight") == LAST:
+        write(cg + "/cpu.weight", was[4])
+    was[4] = None
+
+
 def put_back(cg: str, was: list, read=_read, write=_write) -> bool:
     """What the container could use before; ``was``: what its list said, the CPUs that stood for, what we wrote, who had bound
-    itself. An empty list ("whatever is above it may use") cannot be written again while there are processes in the container
-    (the kernel says ENOSPC): then the CPUs it stood for are written out. A list that is not ours any more is left alone:
-    somebody has given the container other CPUs since (`docker update`)."""
-    own, could, ours, bound = was
+    itself, its weight if we have changed that. An empty list ("whatever is above it may use") cannot be written again while there
+    are processes in the container (the kernel says ENOSPC): then the CPUs it stood for are written out. A list that is not ours any
+    more is left alone: somebody has given the container other CPUs since (`docker update`)."""
+    weight_back(cg, was, read, write)
+    own, could, ours, bound = was[:4]
     if read(cg + "/cpuset.cpus") != ours:
         return False
     done = bool(write(cg + "/cpuset.cpus", own) or (could and write(cg + "/cpuset.cpus", could)))
@@ -185,10 +196,11 @@ class Fence:
             if not now and not os.path.exists(f) and self.read is _read:       # then those are its own from now on
                 self.was.pop(cg, None)
                 return False                          # no cpuset here (cgroup v1, or the controller is not enabled), or it is gone
-            was = [now, self.read(cg + "/cpuset.cpus.effective"), None, was[3] if was else None]
+            was = [now, self.read(cg + "/cpuset.cpus.effective"), None, was[3] if was else None, was[4] if was else None]
         want = self.share(was[0])
         if not want:
             self.apart.add(cg)
+            weight_back(cg, was, self.read, self.write)
             if self.was.pop(cg, None) is not None:
                 self._save()
             return False
@@ -202,9 +214,29 @@ class Fence:
         self._save()
         if self.write(f, want):
             return True
+        weight_back(cg, was, self.read, self.write)
         del self.was[cg]
         self._save()
         return False
+
+    def weigh(self, cg: str, last: bool) -> None:
+        """On the few CPUs that are left to those who are confined, a container that has nothing to do with the cards comes last. In another
+        one a small job may be starting or ending, with its memory on a card already or still: next to a hundred compilers it would
+        get a tenth of a CPU, and keep others from the card for as long."""
+        was = self.was.get(cg)
+        if was is None or last == (was[4] is not None):
+            return
+        if last:
+            now = self.read(cg + "/cpu.weight")
+            if not now or now == LAST:
+                return                                # (cannot be done here, or it is the last one by itself)
+            was[4] = now
+            self._save()
+            if not self.write(cg + "/cpu.weight", LAST):
+                was[4] = None
+        else:
+            weight_back(cg, was, self.read, self.write)
+        self._save()
 
     def release(self, cg: str) -> None:
         self.apart.discard(cg)
@@ -327,7 +359,7 @@ def restore_leftovers(state: str, read=_read, write=_write) -> int:
         os.unlink(state)
     except (OSError, ValueError):
         return 0
-    return sum(put_back(cg, old, read, write) for cg, old in was.items() if isinstance(old, list) and len(old) == 4)
+    return sum(put_back(cg, (old + [None])[:5], read, write) for cg, old in was.items() if isinstance(old, list) and len(old) in (4, 5))
 
 
 # ---- who uses the CPUs ------------------------------------------------------------------------------------------------
@@ -408,8 +440,12 @@ def who(d: str, proc: str = "/proc") -> tuple:
 
 
 def background(cpus: int) -> int:
-    """How many of a machine's CPUs the containers that have to stand back may use together (see Fence)."""
-    return cpus // 8 if cpus >= 32 else 0
+    """How many of a machine's CPUs the containers that have to stand back may use together (see Fence): a twentieth. What they
+    cost their neighbours most is the clock: a socket runs the slower the more of its cores are awake. Compilers on 28 of 224 CPUs,
+    fourteen cores of one socket, brought the threads of an 8-card server there from 3.3 to 3.0 GHz and its steps were 4 % longer;
+    on 16 CPUs 1.9 %, on 14 0.8 %, on 12 0.5 %, on 8 no more than it varies by itself. With other things running on the machine as
+    well the clock is down already: then 28 more cost 1 % only, which is how the first version came to have an eighth."""
+    return max(4, cpus // 20) if cpus >= 32 else 0
 
 
 ELSE = "commands that had ended before they could be looked at (or the kernel's own work)"
