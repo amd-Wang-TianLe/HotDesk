@@ -1,4 +1,4 @@
-"""Command line:  python3 -m hotdesk <up | keeper | viewer | daemon | profile | status | load | cards> ...
+"""Command line:  python3 -m hotdesk <up | keeper | viewer | daemon | profile | status | load | quiet | cards> ...
 
   up        all of the below in one command (for running HotDesk as one service or one container)
   keeper    hold the containers' notification descriptors (root, on the host)
@@ -7,6 +7,7 @@
   profile   print the seccomp profile containers are started with
   status    who is on which card, who is waiting
   load      how full the machine was over the last minutes (cards held, time spent waiting)
+  quiet     were the CPUs calm while a job computed on its cards, and if not, who used how many cores and when
   cards     did anybody else compute on a job's cards, was its own work ever off them, and when
 """
 from __future__ import annotations
@@ -29,8 +30,8 @@ def cmd_daemon(a) -> None:
                  deadlock_s=a.deadlock, vram_budget_mb=a.vram_budget_mb, harness=tuple(a.harness or ()),
                  respect_external=not a.ignore_external, idle_lend_s=a.idle_lend_s,
                  lend_max_mem_pct=a.lend_max_mem_pct, idle_cpu_pct=a.idle_cpu_pct, promise_s=a.promise_s,
-                 lend_after_s=a.lend_after_s, stuck_s=a.stuck_s, stuck_end_s=a.stuck_end_s,
-                 owner_spare_pct=a.owner_spare_pct,
+                 lend_after_s=a.lend_after_s, stuck_s=a.stuck_s, stuck_end_s=a.stuck_end_s, background_cpus=a.background_cpus,
+                 calm_after_s=a.calm_after_s, owner_spare_pct=a.owner_spare_pct,
                  start_wait_s=a.start_wait_s,
                  reserve=tuple(int(x) for x in a.reserve_cards.replace(",", " ").split()))
     Daemon(cfg).run()
@@ -259,6 +260,41 @@ def cmd_cards(a) -> None:
                   f"(each of these interrupts what computes on the other cards for a moment)")
 
 
+def cmd_quiet(a) -> None:
+    from .load import read_events
+    now = time.time()
+    since, until = _window(a, now)
+    clock = _clock
+    try:
+        st = json.load(open(os.path.join(a.state_dir, "status.json")))
+    except (OSError, ValueError):
+        st = {}
+    names = {j.get("container"): j.get("name") for j in st.get("jobs", [])}
+    rows = [e for e in read_events(a.events or os.path.join(a.state_dir, "events.jsonl"), since) if e["ev"] == "quiet" and e["t0"] <= until]
+    if now - st.get("t", 0) < 5:                          # jobs that are still running: what is written down about them so far
+        rows += [{**e, "t": now, "running": True, "by": [x for x in e["by"] if x["to"] >= since and x["from"] <= until],
+                  "earlier": sum(x["to"] < since for x in e["by"]) + e.get("more", 0)} for e in st.get("quiet", []) if e["t0"] <= until]
+    rows = [e for e in rows if not a.container or (e.get("container") or "").startswith(a.container[:12])
+            or a.container == (e.get("name") or names.get(e.get("container")))]
+    if a.json:
+        print(json.dumps(rows, indent=1))
+        return
+    if not rows:
+        print(f"no job that computed for more than a few seconds was running between {clock(since)} and {clock(until)}")
+    for e in rows:
+        who = f"[{e.get('container')}]" + (f" ({e['name']})" if e.get("name") else "")
+        print(f"{clock(e['t0'])}-{'now     ' if e.get('running') else clock(e['t'])}  {who} {e.get('label', '')[:80]}")
+        if not e["by"]:
+            print("    calm" + (f" since {clock(since)}" if e.get("earlier") else "") + ": nobody outside its container used a core or more"
+                  + (f"; the containers that stand back used up to {e['background_cores']} cores" if e.get("background_cores") else ""))
+        for x in sorted(e["by"], key=lambda x: x["from"]):
+            print(f"    {clock(x['from'])}-{clock(x['to'])}  {x['cores']:>6} cores on average (most {x['most']}), {_age(x['s'])}: {x['who']}")
+        if e.get("earlier"):
+            print(f"    ... and {e['earlier']} stretches before that (--from, --minutes)")
+        elif e.get("more"):
+            print(f"    ... and {e['more']} smaller stretches")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(prog="hotdesk")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -293,6 +329,10 @@ def main() -> None:
                         "is left; the owner goes first the moment it uses the card again (0: only the older rule, --idle-lend-s)")
     d.add_argument("--owner-spare-pct", type=float, default=5.0,
                    help="of a lent card's memory keep this share for its owner, whatever its guests ask for")
+    d.add_argument("--background-cpus", type=int, default=-1,
+                   help="while a long job computes on a card, managed containers without a job on a card share this many CPUs "
+                        "(default: worked out from the machine's size; 0: they are left alone)")
+    d.add_argument("--calm-after-s", type=float, default=60.0, help="... 'long': it has computed for this many seconds")
     d.add_argument("--idle-lend-s", type=float, default=600.0,
                    help="lend the card of a job that did nothing for this many seconds to any waiting job (0: never)")
     d.add_argument("--stuck-s", type=float, default=60.0,
@@ -327,6 +367,13 @@ def main() -> None:
     lo.add_argument("--minutes", type=float, default=10.0)
     lo.add_argument("--json", action="store_true")
     lo.set_defaults(fn=cmd_load)
+    q = sub.add_parser("quiet", help="who used the CPUs while jobs computed on their cards")
+    q.add_argument("--state-dir", default="/run/hotdesk")
+    q.add_argument("--events", default="", help="the daemon's event log (default: <state dir>/events.jsonl)")
+    q.add_argument("--minutes", type=float, default=60.0, help="jobs that ended in the last so many minutes, and what was written down about running ones in that time")
+    q.add_argument("--container", default="", help="only this container (id or name)")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(fn=cmd_quiet)
     b = sub.add_parser("cards", help="who else computed on a job's cards, and when its own work was off them")
     b.add_argument("--state-dir", default="/run/hotdesk")
     b.add_argument("--events", default="", help="the daemon's event log (default: <state dir>/events.jsonl)")
@@ -335,7 +382,7 @@ def main() -> None:
     b.add_argument("--job", default="", help="only jobs with this text in their command")
     b.add_argument("--json", action="store_true")
     b.set_defaults(fn=cmd_cards)
-    for x in (b,):
+    for x in (q, b):
         x.add_argument("--from", dest="since", default="", help="from this point in time on: 14:05, 14:05:30, 2026-01-31 14:05, or seconds since 1970")
         x.add_argument("--to", default="", help="until this point in time (default: now)")
     a = ap.parse_args()

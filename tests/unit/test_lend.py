@@ -1156,6 +1156,81 @@ for i in range(10):
 check("... when that is done it is", 3 in d.members and on(d, 101) == {"guest": LENT, "third": ACTIVE}, str(on(d, 101)))
 continued.clear()
 
+# ---- CPUs: whose computing makes the others stand back ---------------------------------------------------------------------
+d, v = machine()
+S = ("srv", "s", "server")
+d.jobinfo[S] = {"container": "srv", "sig": "x", "program": "x", "agent": "?", "label": "server"}
+confined = {}
+d.fence = types.SimpleNamespace(was=confined, cpus="8-15", use=lambda cpus: None, confine=lambda cg: confined.setdefault(cg, 1), release=lambda cg: confined.pop(cg, None), release_all=confined.clear,
+                                asked=lambda: list(confined))
+d.front = types.SimpleNamespace(containers=lambda: ["srv", "box1", "box2"])
+d.cgroup_dir, d.cores, d.n_background, d.socket_of = (lambda c: "/cg/" + c), [(0, {0}), (1, {8})], 1, {}
+
+
+def calm(seconds, each):
+    for _ in range(int(seconds / 0.6) + 1):                 # (it looks twice a second: a little more than that, whatever the clock's last digits)
+        each()
+        go(d, 0.6)
+        d.calm(clock[0])
+
+
+def loads():
+    v.p[(1, 100)][2] += GB // 4                             # its memory grows, no kernel runs
+
+
+def computes():
+    v.p[(1, 100)][0] = 100 + int(clock[0] * 10) % 7
+    v.p[(1, 100)][3] += 1
+
+
+ask(d, S, 1, 100)
+v.set(1, 100, mem=GB)
+calm(100, loads)
+check("a job that loads for 100 s is not a long job yet: nobody has to stand back", not confined, str(d.busy_s))
+calm(50, computes)
+check("... nor after 50 s of computing", not confined)
+calm(25, computes)
+check("after a minute of it the containers without a job on a card stand back, its own does not", set(confined) == {"/cg/box1", "/cg/box2"}, str(confined))
+v.p[(1, 100)][0] = 0
+calm(8, lambda: None)
+
+
+def short_ones(per_look):
+    v.p[(1, 100)][0] = 0                                    # whenever we look there is no kernel, but there have been many
+    v.p[(1, 100)][3] += per_look
+    v.p[(1, 100)][4] = v.p[(1, 100)][3]
+
+
+d.busy_s.clear()
+calm(100, lambda: short_ones(50))
+check("a job that loads its weights with some launches now and then is no long job either", not confined, str(d.busy_s))
+calm(80, lambda: short_ones(3000))
+check("... one that launches short kernels all the time is, although there is none whenever we look", set(confined) == {"/cg/box1", "/cg/box2"}, str((confined, d.busy_s)))
+v.p[(1, 100)][0], v.p[(1, 100)][4] = 100, 0
+v.p[(1, 100)][0] = 0
+calm(8, lambda: None)
+check("when it pauses they have all CPUs again", not confined)
+calm(2, computes)
+check("... and stand back at once when it goes on", set(confined) == {"/cg/box1", "/cg/box2"})
+d.front = types.SimpleNamespace(containers=lambda: ["box1", "box2", "?"])
+calm(1, computes)
+check("a job on a card whose container we cannot tell - it may be any of them: nobody is confined", not confined, str(confined))
+
+d.front = types.SimpleNamespace(containers=lambda: ["srv", "box1", "box2"])
+G = ("box1", "s", "guest")
+d.jobinfo[G] = {"container": "box1", "sig": "y", "program": "y", "agent": "?", "label": "guest"}
+v.p[(1, 100)][0], v.p[(1, 100)][4] = 0, v.p[(1, 100)][3]
+calm(32, lambda: None)
+ask(d, G, 2, 100)
+calm(1, lambda: None)
+v.set(2, 100, units=5, mem=GB)
+d.busy_s[G] = 100.0                                         # (it has computed for long as well by now)
+calm(2, lambda: v.p[(2, 100)].__setitem__(3, v.p[(2, 100)][3] + 1))
+check("a guest computes for long on the card of a server that does nothing: neither of them stands back", on(d, 100) == {"server": LENT, "guest": ACTIVE} and set(confined) == {"/cg/box2"}, str((on(d, 100), confined)))
+calm(2, computes)
+check("the server goes on: the guest waits for its turn, what else runs in its container stands back like the rest", on(d, 100) == {"server": ACTIVE, "guest": LENT}
+      and set(confined) == {"/cg/box1", "/cg/box2"}, str((on(d, 100), confined)))
+
 # ---- the daemon is replaced while cards are lent ------------------------------------------------------------------------
 
 d, v = machine()
@@ -1719,13 +1794,16 @@ go(d, 32)
 v.set(2, 100, units=5, mem=15 * GB)
 v.p[(1, 100)][3] += 1
 go(d, 0.2)
+freed = []
 d.watchdog.caught = lambda what: None                       # (survived on purpose)
 d.save_books = lambda: 1 / 0
+d.fence, d.throttle = types.SimpleNamespace(release_all=lambda: freed.append("cpus")), types.SimpleNamespace(close=lambda: 1 / 0)
 d.off_pids[77] = 7                                          # (it was told to end between taking a process off and writing down which card)
 v.off.add(77)
 check("(a guest is off)", v.off == {2, 77})
 d.leave()
 check("everybody is put back, whatever fails on the way", v.off == set() and json.load(open(d.off_path)) == [] and evs(d, "error"), str(v.off))
+check("... and has all CPUs again", freed == ["cpus"])
 
 # ---- a daemon that is killed while work is off the cards --------------------------------------------------------------
 d, v = machine()

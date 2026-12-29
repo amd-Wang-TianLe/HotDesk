@@ -104,5 +104,32 @@ with contextlib.redirect_stdout(out):
 check("the note is still there for a job with two different programs on a card", "note: card 0 has 2 different programs of ONE job" in out.getvalue())
 check("a machine where a job's work cannot be taken off its cards says so", "cannot be taken off its cards" in out.getvalue() and "cannot be taken off" not in text)
 
+# ---- `hotdesk quiet`: jobs that have ended (from the event log) and jobs that are still running (from the status file)
+now = time.time()
+by = lambda who, a, z: {"who": who, "from": now + a, "to": now + z, "s": z - a, "cores": 21.4, "most": 30.0}
+with open(os.path.join(state, "events.jsonl"), "w") as f:
+    for e in ({"t": now - 9000, "ev": "quiet", "container": "cccccccccccc", "label": "python3 old.py", "t0": now - 9100, "s": 100, "by": []},
+              {"t": now - 60, "ev": "quiet", "container": "bbbbbbbbbbbb", "name": "second-box", "label": "python3 bench.py", "t0": now - 160, "s": 100, "by": []}):
+        f.write(json.dumps(e) + "\n")
+st["quiet"] = [{"job": "1c6983a5f977:s4", "container": "1c6983a5f977", "name": "my-server", "label": "vllm serve", "t0": now - 36000, "s": 36000.0,
+                "by": [by("container build-box (g++)", -20000, -19000), by("container build-box (g++)", -900, -840)]}]
+with open(os.path.join(state, "status.json"), "w") as f:
+    json.dump(st, f)
+
+
+def quiet(**kw):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        cli.cmd_quiet(types.SimpleNamespace(**{"state_dir": state, "events": "", "minutes": 60.0, "container": "", "json": False, "since": "", "to": "", **kw}))
+    return out.getvalue()
+
+
+text = quiet()
+check("the job that ended within the hour is listed, the older one is not", "python3 bench.py" in text and "old.py" not in text, text)
+check("... with nobody to blame", "calm: nobody" in text)
+check("a service that is still running is listed with who disturbed it within the hour, not with what was ten hours ago",
+      "vllm serve" in text and "-now" in text and text.count("build-box") == 1 and "21.4 cores on average" in text, text)
+check("one container only, by name", "vllm serve" in quiet(container="my-server") and "bench.py" not in quiet(container="my-server"))
+
 print("ALL OK" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)

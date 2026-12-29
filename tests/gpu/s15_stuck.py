@@ -16,7 +16,7 @@ afterwards. Nothing is ended. The threshold is 12 s here instead of the default 
      time on its card, and the waiting one has the card
   G  somebody attaches a debugger to the dead-locked job while it is off its card: it cannot be put back until they have
      left, and is then. The daemon is told to end twice in a moment (as Ctrl-C on `hotdesk up` does) while a job is off its
-     card: it is put back
+     card and a container is kept to some of the CPUs: both are as before when it has gone
   H  not dead-locked, but a kernel that stays on its card and waits for its host to write requests into memory: it makes room like
      a stuck one, and answers every request at once all the same. A clock that the host runs in the same kind of memory
      does not bring it back for good
@@ -233,9 +233,11 @@ def units(pid):
     return sum(int(x) for x in out)
 
 
+ncpu = lambda c: int(sh(["docker", "exec", c, "nproc"]).stdout or 0)       # noqa: E731
 b.lap()
 errs += evs("error") + evs("off_failed")
-b.gate_start(*GATE)
+all_cpus = ncpu(c3)                                          # (before anybody computes for a second: later it may be kept to some of them at any moment)
+b.gate_start(*GATE, "--calm-after-s", "1")
 b.teach(("hip", c2))
 X5 = stuck("X5", 5, release=52)
 V5 = b.add("V5", "hip", c2, seconds=6.0, device=5, at=3.0)
@@ -255,6 +257,7 @@ V6 = b.add("V6", "hip", c2, seconds=9.0, device=5)
 n_off = len(of("off", "X5"))
 h6 = b.start([V6])
 b.wait_for(lambda: len(of("off", "X5")) > n_off, 40, 0.1)
+fewer = b.wait_for(lambda: 0 < ncpu(c3) < all_cpus, 20, 0.3)
 time.sleep(1.0)
 before = (off_now(), units(pid))
 sh(["sudo", "-n", "pkill", "-INT", "-f", "hotdesk daemon"])
@@ -262,6 +265,7 @@ sh(["sudo", "-n", "pkill", "-TERM", "-f", "hotdesk daemon"])
 gone = b.wait_for(lambda: not sh(["pgrep", "-f", "[-]m hotdesk daemon"]).stdout.strip(), 10, 0.05)
 after = (off_now(), units(pid))
 b.check("G. 一个任务停着的时候让 HotDesk 停下（连着两个信号）：它马上被放回卡上", before == ([pid], 0) and gone and after[0] == [] and after[1] > 0, f"之前 {before}；之后 {after}")
+b.check("G. ... 只剩一部分 CPU 的容器也恢复原样", fewer and ncpu(c3) == all_cpus, f"原来 {all_cpus} 个，之后 {ncpu(c3)} 个")
 b.gate_start(*GATE, keep_events=True)
 b.wait(h + h6, 150)
 b.check_results([V5, V6])

@@ -22,7 +22,7 @@ import time
 import types
 from dataclasses import dataclass, field
 
-from . import gpupause, pause, seccomp
+from . import gpupause, pause, quiet, seccomp
 from .devices import amd_kfd as kfd
 from . import viewfs
 from .jobs import HOLDERS, Recognizer, cards_said, container_name, container_of, descendants, dumping_core, memory_said, name_of
@@ -55,7 +55,10 @@ ROOM_S = 0.05                      # for how long the answer to "does this job f
 MEM_RUNS, MEM_SEEN = 50, 5         # a program's memory: the last so many runs are remembered; so few say nothing about a new command
 SEEMS_S = 3.0                       # a process from before our time that only has memory on a card, no queue, and does not wait at its door for so long: it is on it
 SETTLED_S = 120.0                  # a job never seen before that has been on its card this long has the memory it wants
+CALM_LINGER_S = 5.0                # a job that computed this short a time ago still counts as computing (CPUs, see calm)
+ACCOUNT_S = 5.0                    # how often the CPU use of everybody else is read while a job computes
 BUSY_LAUNCHES = 1000                # a job that launches so many kernels a second computes, though none may be there whenever we look (loading: under 100)
+NOISE_CORES = 1.0                  # fewer cores than this are not worth a line in that record
 ACTIVITY_NOISE = 20                # the running count of a card's memory activity (percent, summed up every millisecond) moves by no more than this
                                    # in a second when nothing gets anywhere: measured 0 - 3 for dead-locks, 18000 for ordinary work
 STUCK_RETRY_S = 60.0               # a stuck job whose cards are wanted all the time gets them back after this long, to show whether it moves
@@ -101,6 +104,9 @@ class Config:
                                         # beside (known from earlier runs); the owner goes first again at once (0: only idle_lend_s)
     owner_spare_pct: float = 5.0        # of a lent card's memory so much is kept for its owner (at most half of what it leaves): a few GB
                                         # more are there for it at once
+    background_cpus: int = -1           # while a long job computes on a card, managed containers without a job on a card share
+                                        # this many CPUs (-1: worked out from the machine's size; 0: they are left alone)
+    calm_after_s: float = 60.0          # ... "long": it has computed for this many seconds
     stuck_s: float = 60.0               # a job with something on its cards that gets nowhere at all for this long is taken off
                                         # them while somebody else waits for them (0: never)
     stuck_end_s: float = 0.0            # ... and is ended when it has spent this long on its cards like that and somebody is
@@ -252,6 +258,16 @@ class Daemon:
         self.load_books()
         cannot = gpupause.check()                     # (without it only the older rule lends cards: who cannot be taken off
         self.can_take_off = not cannot                # a card must not be let onto a server's)
+        fence_file = os.path.join(cfg.state_dir, "cpus.json")
+        left += quiet.restore_leftovers(fence_file)   # ... nor confined to some of the CPUs
+        self.cores = quiet.topology()
+        self.n_background = quiet.background(sum(len(c) for _s, c in self.cores)) if cfg.background_cpus < 0 else cfg.background_cpus
+        self.socket_of = {c["gpu_id"]: c.get("socket", 0) for c in self.cards}
+        if self.n_background > 0:
+            self.fence = quiet.Fence(quiet.choose(self.cores, self.n_background), fence_file)
+            self.throttle = quiet.Throttle()
+            if not self.throttle.open():
+                self.throttle = None                  # (this machine cannot: then only the CPUs are set apart)
         self.reserved = {c["gpu_id"] for c in self.cards if c["index"] in set(cfg.reserve)}
         self.policy.external = set(self.reserved)     # from the first call on, not only from the first look at the driver
         self.event("start", cards=[{"index": c["index"], "gpu_id": c["gpu_id"]} for c in self.cards],
@@ -295,7 +311,11 @@ class Daemon:
         self.books_parts: dict = {}                   # ... process by process
         self.t_short = -9.0
         self.t_shared_books = -9.0
-        self.t_told = 0.0
+        self.throttle = None                          # ... and their processes to a small share of cache and memory bandwidth
+        self.fence = None                             # keeps containers without a job on a card to some of the CPUs (quiet.Fence)
+        self.fenced, self.cgdirs, self.ledgers, self.cpu_before = False, {}, {}, None
+        self.busy_s: dict = {}                        # job key -> seconds it has computed so far
+        self.t_calm = self.t_looked = self.t_account = self.t_told = 0.0
         self.told = None                              # what the containers' files say about waiting (tell); None: nobody knows
         self.short: dict = {}                         # thread -> an allocation that waits until there is room beside another job
         self.peak: dict = {}                          # job key -> most memory it had (or wanted) on one card
@@ -358,6 +378,11 @@ class Daemon:
             self.stuck_for.pop(kw.get("job"), None)
             self.tries.pop(kw.get("job"), None)
             self.ended.discard(kw.get("job"))
+            self.busy_s.pop(kw.get("job"), None)
+            led = self.ledgers.pop(kw.get("job"), None)
+            if led is not None:                         # who used the CPUs while it computed (`hotdesk quiet` prints it)
+                self.event("quiet", job=kw["job"], container=(info or {}).get("container"), name=(info or {}).get("name"), label=(info or {}).get("label", "")[:160],
+                           t0=round(led.t0, 1), s=round(led.seconds, 1), by=led.summary(), more=max(0, led.lines() - 12), background_cores=round(led.fenced, 1))
             self.note_memory(self.asks_as.pop(kw.get("job"), ()), max(self.peak.pop(kw.get("job"), 0), self.budget if kw.get("job") in self.job_max else 0))
             if info and kw["job"] in self.job_max:
                 self.demand[(info["container"], info["sig"])] = kw["cards_used"] = self.job_max.pop(kw["job"])
@@ -1568,6 +1593,10 @@ class Daemon:
             if pid in self.owed:
                 self.off_pids[pid] = self.owed.pop(pid)
             self.off[(key, card)]["pids"].add(pid)
+        if self.fence is not None and self.fence.asked():       # its container has a job on a card now: all CPUs for it, at once
+            cg = self.cgroup_dir(key[0])
+            if cg:
+                self.fence.release(cg)
         o = self.orders.get(key)
         if o is not None:
             o.setdefault("took", set()).add(pid)        # (see phase_over)
@@ -2759,6 +2788,103 @@ class Daemon:
                     self.policy.set_state(key, card, ACTIVE)    # nobody wants it any more (it is as idle as before: the next
                                                                 # one who comes need not wait another lend_after_s)
 
+    # ---- CPUs: calm for whoever computes on a card, and a record of who was not
+    def computing(self, now: float) -> set:
+        """Jobs that are computing on a card, or were a moment ago."""
+        return {k for (k, c), t in self.tracks.items() if now - t.moved < CALM_LINGER_S and t.looks > 1 and (k, c) not in self.off
+                and k in self.policy.jobs and self.policy.present[c].get(k) is not None and self.policy.present[c][k].state == ACTIVE}
+
+    def in_use(self, key: tuple) -> bool:
+        """Does this job use a card, or has it the first call on one (a server that has nothing to do must not find its CPUs taken when
+        something comes)? A guest that waits for its turn does neither: what else runs in its container stands back like the rest."""
+        for c in self.policy.jobs[key].cards:
+            pres = self.policy.present[c]
+            p = pres[key]
+            if p.since <= min(q.since for q in pres.values()) or (p.state == ACTIVE and not self.elsewhere(p)):
+                return True
+        return False
+
+    def cgroup_dir(self, container: str) -> str:
+        """Directory of a managed container's cgroup ("" when it is gone)."""
+        cg = self.cgdirs.get(container)
+        if cg and os.path.isdir(cg):
+            return cg
+        for i in self.front.info.values():
+            if i.get("container") == container:
+                d = pause.cgroup_of(i.get("pid", 0))
+                if container in d:
+                    d = d[:d.index(container)] + d[d.index(container):].split("/", 1)[0]
+                    self.cgdirs[container] = d
+                    return d
+        self.cgdirs.pop(container, None)
+        return ""
+
+    def calm(self, now: float) -> None:
+        """While a long job computes - a server under a replay, a benchmark - the managed containers without a job on a card
+        share a small set of CPUs, so that what they compile does not get into its way. Only for jobs that have computed for
+        calm_after_s already: a short test is over before that, its kernel times do not depend on the CPUs, and with somebody
+        testing all the time nobody could compile any more."""
+        if self.fence is None or now - self.t_calm < 0.5:
+            return
+        self.t_calm = now
+        jobs = self.computing(now)
+        if self.t_act != self.t_looked:                 # another look at the cards (once a second): were kernels of it running?
+            self.t_looked = self.t_act                  # (a job that only loads for minutes is not a long job yet)
+            for k in jobs:
+                if any((self.act.get((k, c)) or {}).get("runs") for c in self.policy.jobs[k].cards):
+                    self.busy_s[k] = self.busy_s.get(k, 0.0) + 1.0
+        jobs = {k for k in jobs if self.busy_s.get(k, 0.0) >= self.cfg.calm_after_s}
+        on = {k[0] for k in self.policy.jobs if self.in_use(k)}
+        if jobs and {k[0] for k, j in self.policy.jobs.items() if j.cards} <= set(self.front.containers()):      # (one whose container we
+                                                        # cannot tell: it might be the one we confine)
+            if not self.fence.was:                      # on the socket that has fewest of their cards
+                busy: dict = {}
+                for k in jobs:
+                    for c in self.policy.jobs[k].cards:
+                        busy[self.socket_of.get(c, 0)] = busy.get(self.socket_of.get(c, 0), 0) + 1
+                self.fence.use(quiet.choose(self.cores, self.n_background, busy))
+            for c in self.front.containers():
+                cg = self.cgroup_dir(c)
+                if cg and c not in on:
+                    self.fence.confine(cg)
+                elif cg:
+                    self.fence.release(cg)
+        elif self.fence.asked():
+            self.fence.release_all()
+        back = self.fence.asked()
+        if self.throttle is not None:
+            self.throttle.limit(back)
+        if bool(back) != self.fenced:
+            self.fenced = bool(back)
+            self.event("calm" if self.fenced else "calm_over", containers=len(back), cpus=self.fence.cpus)
+
+    def account(self, now: float) -> None:
+        """Every few seconds while a job computes: which services, sessions and containers used how much CPU."""
+        if now - self.t_account < ACCOUNT_S:
+            return
+        jobs = self.computing(now)
+        gap, self.t_account = now - self.t_account, now
+        if not jobs:
+            self.cpu_before = None
+            return
+        after = quiet.owners()
+        before, self.cpu_before = self.cpu_before, after
+        if before is None or gap > 3 * ACCOUNT_S:
+            return
+        cores = quiet.used_cores(before, after, gap)
+        fenced = set(self.fence.was) if self.fence is not None else set()
+        named = {}
+        for d, c in cores.items():
+            if c >= NOISE_CORES and d not in fenced:
+                named[d] = (*quiet.who(d), c)
+        for k in jobs:
+            led = self.ledgers.get(k)
+            if led is None:
+                led = self.ledgers[k] = quiet.Ledger(time.time() - gap, NOISE_CORES)
+            others = [x for d, x in named.items() if k[0] not in d]
+            led.add(time.time(), gap, {n: c for n, _prog, c in others}, {n: prog for n, prog, _c in others})
+            led.fenced = max(led.fenced, sum(c for d, c in cores.items() if d in fenced))
+
     # ---- memory that does not fit while two jobs are on a card
     def memory_short(self, fd: int, nid: int, tid: int, pid: int, card: int, size: int) -> bool:
         """A process allocates memory on a card that others' memory is on too (or was a moment ago: the driver clears it
@@ -2951,6 +3077,8 @@ class Daemon:
                                 **self.jobinfo.get(j["job"], {})})
         out["starting"] = [{"job": self._name(s["key"]), "needs": s["k"], "waiting_s": round(now - s["t0"], 1), "seen": s["what"], "why": self.why(s["key"], now),
                             **self.jobinfo.get(s["key"], {})} for s in self.starts]
+        out["quiet"] = [{"job": self._name(k), "t0": round(led.t0, 1), "s": round(led.seconds, 1), "by": led.summary(20, latest=30), "more": max(0, led.lines() - 50), "background_cores": round(led.fenced, 1),
+                         **{x: (self.jobinfo.get(k) or {}).get(x) for x in ("container", "name", "label")}} for k, led in self.ledgers.items()]
         live = set(self.policy.jobs) | set(self.orders) | {s["key"] for s in self.starts}
         for k in [k for k, t in self.jobseen.items() if k not in live and now - t > 30.0]:
             for d in (self.jobseen, self.jobinfo, self.jobroot, self.jobagent, self.job_max, self.first, self.asks_as, self.says):
@@ -3058,7 +3186,8 @@ class Daemon:
             self.let_go(list({**self.off_pids, **self.owed}))
             self.note_off()
 
-        for what in (self.save_books, lambda: pause.thaw({"groups": list(self.held.values())}), everybody_back, lambda: self.kinds_dirty and self.save_kinds()):
+        for what in (self.save_books, lambda: self.fence and self.fence.release_all(), lambda: self.throttle and self.throttle.close(),
+                     lambda: pause.thaw({"groups": list(self.held.values())}), everybody_back, lambda: self.kinds_dirty and self.save_kinds()):
             try:
                 what()
             except Exception as e:                      # one of them failing must not keep the others from being done
@@ -3126,6 +3255,8 @@ class Daemon:
                 self.tried("letting allocations go on", self.poll_short, now)
             self.tried("looking for work of those that are off", self.look_for_work, now)
             self.tried("watching the holders", self.watch, now)
+            self.tried("keeping the CPUs calm", self.calm, now)
+            self.tried("accounting for the CPUs", self.account, now)
             self.mark_kept(now)
             self.hand_out(now)
             try:
