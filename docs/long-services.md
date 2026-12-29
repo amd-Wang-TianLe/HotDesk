@@ -69,11 +69,11 @@ next to 16 busy cores, 15 % next to 64, more than twice as slow next to 128.
 HotDesk therefore keeps the managed containers that are not using a card to a twentieth of the CPUs
 (`--background-cpus`), on the socket with fewer computing cards, and - on Intel processors that can
 do it (resctrl) - to the smallest share of cache and memory bandwidth, for as long as a job computes
-that has computed for a minute already (`--calm-after-s`). The same server was then 0.5 % slower,
-about what its runs differ among themselves (12 of 224 CPUs; on 28 of them it was 4 %). Short tests do
-not trigger this. When it has been quiet for 2 s the others have all CPUs again; when it goes on they
+that has computed for a minute already (`--calm-after-s`). The same server was then 0.5 to 3 % slower (12 of
+224 CPUs for the others), depending on where the kernel had put its threads at that start; with 8 of them 1.5 % at most, with 28 it
+was 4 %. Short tests do not trigger this. When it has been quiet for 2 s the others have all CPUs again; when it goes on they
 stand back within some hundredths of a second, so the first answer after a pause takes a little longer
-than on an empty machine. For timing that has to be better than that give them fewer still
+than on an empty machine. For timing that has to be exact to 2 % or better give them fewer
 (`--background-cpus 8`), or stop compiling.
 
 What HotDesk cannot keep in check is everything it does not manage: other containers, sessions

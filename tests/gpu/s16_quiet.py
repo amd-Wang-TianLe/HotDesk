@@ -82,9 +82,8 @@ m0, m1 = (st.median(free) - 1) * 100 if free else 99, (st.median(kept) - 1) * 10
 b.notes["steps"] = {"without_rule_pct": pct(free), "with_rule_pct": pct(kept), "cpus_of_the_others": [seen0, seen1]}
 b.check("A. 没有这条规则时，旁边 4 个容器编译确实拖慢它（对照有效）", m0 > 2.0, f"每步慢 {m0:.1f}%（各次 {pct(free)}），那时它们能用 {max(seen0)} 个核")
 b.check("A. 有这条规则时，旁边 4 个容器在编译，它每步的耗时和它们停着时相差不到 2%", abs(m1) < 2.0, f"差 {m1:+.1f}%（各次 {pct(kept)}），那时它们合起来能用 {max(seen1)} 个核")
-done = [sum((j.result or {}).get("compiled", 0) for j in b.jobs if j.label.startswith("L1") and j.container == c) for c in others]      # (on a twentieth of the CPUs: not in every turn of 7 s)
-b.check("A. 它们没有被停住，编译照常进行：每个容器都编出了东西", len(done) == 4 and min(done) > 0,
-        f"各次共编译 {sum((j.result or {}).get('compiled', 0) for j in b.jobs if j.label.startswith('L1'))} 个（没有规则时 {sum((j.result or {}).get('compiled', 0) for j in b.jobs if j.label.startswith('L0'))} 个）")
+b.check("A. 它们没有被停住，编译照常进行：每个容器每一次都编出了东西", all((j.result or {}).get("compiled", 0) > 0 for j in b.jobs if j.label.startswith("L1")),
+        f"各次共编译 {sum((j.result or {}).get('compiled', 0) for j in b.jobs if j.label.startswith('L1'))} 个，最少的一次 {min([(j.result or {}).get('compiled', 0) for j in b.jobs if j.label.startswith('L1')] or [0])} 个（没有规则时共 {sum((j.result or {}).get('compiled', 0) for j in b.jobs if j.label.startswith('L0'))} 个）")
 
 # ---- B -------------------------------------------------------------------------------------------------------------------
 b.check("B. 它算完以后，别的容器又能用全部的核", b.wait_for(lambda: all(len(cpus_of(c)) == ALL for c in others), 15), str([len(cpus_of(c)) for c in others]))

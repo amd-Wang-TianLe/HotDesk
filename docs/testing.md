@@ -93,7 +93,9 @@ program has the driver open before its timer starts now; s12 uses the same progr
 s09 and s16 were corrected in the same way. (s09 excuses a command that was reading the card list in the very moment in which it
 killed the viewer, see [limits](limits.md), when it says that it found no card. It knew three ways to say so, and knows "no
 ROCm-capable device is detected" as well now. The check of the step time in s16 had also failed once while containers that HotDesk
-does not manage compiled on the same machine; `hotdesk quiet` named them.)
+does not manage compiled on the same machine; `hotdesk quiet` named them. And its check that the others go on compiling asked for
+less in the run that counts than before: something from each container, no longer from each of its turns. The numbers of that run
+pass the old check too, 4 units at least; it is back, and s16 was run again with it.)
 
 Totals on these two machines (the version of 2026-12-18): 526 checks on MI308X, 525 on MI300X,
 nothing failed; the version of 2026-12-20: 613 checks on a further MI300X machine, the one of
@@ -315,6 +317,19 @@ That was with other work on the machine. On the same machine at night, with noth
 What counts is how many cores of the socket are awake: the server's own threads there ran at 3.3 GHz alone and next to 8 CPUs, at
 3.1 next to 14 and at 3.0 next to 28. Holding the compilers' CPUs at 0.8 or 1.2 GHz, giving them 14 cores with one thread
 each instead of 7 with two, or leaving out the limit of the bandwidth made no difference worth it. A twentieth of the CPUs is the default since.
+
+That table is from one start of the server. How much it is depends on where the kernel has put the server's threads, and that
+changes from start to start: with 12 CPUs for the others three further starts gave +2.0 to +2.8 %; with 8 of them the one that was tried
+gave +0.6 to +1.5 %. Whoever has to stay below 2 % gives them 8 (`--background-cpus 8`).
+
+*HotDesk itself* costs that server nothing that could be measured: its three processes running or stopped (`SIGSTOP`), 15 seconds
+each in turns while the server went on answering, 19 rounds: +0.2 % [-0.6, +0.9] per step.
+
+*Everything at once next to that server.* It holds 178 of the 191 GB of each card and answered one request a minute, 7 times alone and 6
+times with everything beside it: 170 one-card jobs that used its cards in the pauses, four containers that compiled at full load all the time, one job
+that was stuck. 5.44 ms per step alone, 5.55 beside all that (+2.1 %, nearly all of it the compilers, see above); the first token after 250 to 322 ms alone,
+196 to 271 ms beside it. Half of the one-card jobs computed 0.7 s after their launch, the last 61 s after. A command never seen before, in
+a container just started, had one of the server's cards after 30 s, which is how long the server has to be idle.
 
 A lower CPU priority (`cpu.idle`) made no difference at all: what is short is not CPU time.
 
