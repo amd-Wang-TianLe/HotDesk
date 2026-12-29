@@ -16,8 +16,8 @@ processes in the container, changed files and program output are identical. The 
 4. A job that uses a lent card, or one that is stuck while others wait, may have its work taken off
    the card for a while. Nothing in the process changes and no signal arrives; its kernels take
    longer to come back, and a time it takes itself across the gap contains the gap. Only when that
-   cannot be done (a debugger is attached to the borrower) are the owner's processes held instead;
-   during that time their cgroup path is one level deeper.
+   cannot be done to a borrower (a debugger is attached to it) are its processes held instead;
+   during that time their cgroup path is one level deeper. The owner of a card is never held.
 5. While a long job computes in another container, a container without a job on a card may use fewer
    CPUs: `nproc` and `sched_getaffinity` show that many. A program that counts the CPUs once, at its
    start, keeps the number for as long as it lives.
@@ -36,6 +36,11 @@ processes in the container, changed files and program output are identical. The 
   HotDesk does not see it; a card it uses counts as "in use by somebody outside"), Kubernetes
   (not done), programs that compute through the graphics interfaces (Vulkan / OpenGL).
   `docker exec --privileged` into a managed container is fine: such a command queues like any other.
+- *Programs that HotDesk does not manage* - containers started without its profile, processes on the host - cannot be kept
+  from a card. A card one of them is on is not given to anybody any more, about a tenth of a second after it has created
+  its first queue there (a second when it only has memory there). A managed job that comes for the card before that gets
+  it, and one that is on it already stays: then both compute, and both are slower. `hotdesk cards` shows such a program
+  afterwards as "outside".
 - Not tested: rootless Docker; machines whose cards are split into compute partitions (CPX) -
   there the "wait until the memory is back" step is skipped automatically.
 - HotDesk cannot change the order in which a program does things. A program that puts data on

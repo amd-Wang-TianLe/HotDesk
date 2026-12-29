@@ -139,7 +139,7 @@ E = owner("E", 5, 100, 1, 0.0, seconds=1.0)
 E.argv += ["--sit", "22"]
 G = small("w1", "hip", 5, 2.0, at=3.0)
 ES = owner("ES", 6, 100, 2, 16.0, more=6)                   # wants 6 GB more in its second round, while a guest has taken all it can get
-GS = b.add("GS", "py", c3, iters=b.iters_for("py", 9.0), device=6, at=3.0, extra=["--mem-gb", "78"])
+GS = b.add("GS", "py", c3, iters=b.iters_for("py", 14.0), device=6, at=3.0, extra=["--mem-gb", "78"])      # (still there when the owner goes on, 16 s after its first round)
 b.run(jobs=[E, G, ES, GS], timeout=150)
 w = [e["waited"] for e in of("memory_go", "GS")]             # (a moment is all right: until the driver has booked what the owner is just getting)
 b.check("E. 主人用掉了给它留的那份以后，借卡的还能接着申请一点：没有为它再留一份，不用等到主人走", len(w) == len(of("memory_wait", "GS")) and max(w, default=0.0) < 1.0, f"等过 {w} 秒")

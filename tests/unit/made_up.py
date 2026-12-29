@@ -8,6 +8,7 @@ import tempfile
 import types
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+import tidy  # noqa: E402,F401
 from hotdesk import daemon as dm, gpupause as real  # noqa: E402
 from hotdesk.daemon import Config, Daemon  # noqa: E402
 from hotdesk.policy import Policy  # noqa: E402

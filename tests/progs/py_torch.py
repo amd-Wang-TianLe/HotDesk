@@ -42,6 +42,10 @@ def main() -> None:
     ticks = [0]
     if a.alarm_ms:
         import signal
+        # Have the driver open before the timer starts. The kernel refuses to open it (EINTR) when a signal is pending at the wrong
+        # moment, and the GPU runtime does not try again: "No HIP GPUs are available", with or without HotDesk (2 of 300 opens with a
+        # timer of 20 ms, 57 of 300 with one of 5 ms). A process that has it open already is not refused.
+        os.open("/dev/kfd", os.O_RDWR | os.O_CLOEXEC)
         signal.signal(signal.SIGALRM, lambda *_: ticks.__setitem__(0, ticks[0] + 1))
         signal.setitimer(signal.ITIMER_REAL, a.alarm_ms / 1e3, a.alarm_ms / 1e3)
     import torch

@@ -11,7 +11,7 @@ it takes work off a card for a while, or keeps containers to some of the CPUs. I
 | what the job does | what HotDesk does |
 |---|---|
 | wants 8 cards while the machine is busy | It waits, holding nothing, and gets all of them at once |
-| computes | Nobody else computes on its cards. Once it has computed for a minute, containers that are not using a card share an eighth of the CPUs while it computes |
+| computes | Nobody else computes on its cards. Once it has computed for a minute, containers that are not using a card share a twentieth of the CPUs while it computes |
 | has had nothing to do for 30 s | Its cards are lent to waiting jobs that fit into the memory it leaves free |
 | gets work again | It goes first: the borrower's work is taken off the card within about 10 ms, and goes on when the service is quiet again |
 | is stuck: its kernels wait for something that never comes | After 60 s, if somebody waits for its cards, its work is taken off them, and put back when nobody needs them |
@@ -62,16 +62,19 @@ for one and fits:
 
 Timing on the card is not touched by CPU work elsewhere. The time per step of a server is: it hands
 its cards new work every few milliseconds, and a compiler next door takes the memory bandwidth and
-the caches it needs for that. Measured with an 8-card model server at 5.5 ms per step while others
-compiled: 5 % slower next to 16 busy cores, 15 % next to 64, more than twice as slow next to 128.
+the caches it needs for that, and the clock: the more cores of a socket are awake, the slower all of
+them run. Measured with an 8-card model server at 5.5 ms per step while others compiled: 5 % slower
+next to 16 busy cores, 15 % next to 64, more than twice as slow next to 128.
 
-HotDesk therefore keeps the managed containers that are not using a card to an eighth of the CPUs
+HotDesk therefore keeps the managed containers that are not using a card to a twentieth of the CPUs
 (`--background-cpus`), on the socket with fewer computing cards, and - on Intel processors that can
 do it (resctrl) - to the smallest share of cache and memory bandwidth, for as long as a job computes
-that has computed for a minute already (`--calm-after-s`). The same server was then 0.4 to 1.1 %
-slower at most, no more than its runs differ among themselves. Short tests do not trigger this.
-What is left is the processor's own clock: in one of twelve turns of compiling the measured program's
-CPU went down from 3.8 to 3.1 GHz for some seconds and its steps took 10 % longer.
+that has computed for a minute already (`--calm-after-s`). The same server was then 0.5 % slower,
+about what its runs differ among themselves (12 of 224 CPUs; on 28 of them it was 4 %). Short tests do
+not trigger this. When it has been quiet for 2 s the others have all CPUs again; when it goes on they
+stand back within some hundredths of a second, so the first answer after a pause takes a little longer
+than on an empty machine. For timing that has to be better than that give them fewer still
+(`--background-cpus 8`), or stop compiling.
 
 What HotDesk cannot keep in check is everything it does not manage: other containers, sessions
 and services of the host. It writes down what they used while a job computed. On the host:
@@ -122,9 +125,12 @@ changing; a server with nothing to do has nothing on its cards. Neither is taken
 
 ## What the others notice
 
-- Compiling next to a service that computes takes longer: fewer CPUs, and with the bandwidth limit
-  about half as long again on the same number of CPUs. A container that comes for a card itself has
-  all CPUs back at once.
+- Compiling next to a service that computes takes much longer: together the others have a twentieth of the
+  CPUs, and that is about what they get done (5 % of what the same four containers did with all 224 CPUs).
+  When the service pauses for 2 s they have all of them again, and a container that comes for a card itself
+  has them at once. On the few CPUs that are left a container without any job for a card comes last (`cpu.weight`), so that a
+  small job next to a hundred compilers can start and end. Where compiling matters more than the last percent of a timing, give the others more
+  (`--background-cpus 28`: four times as much compiled, the service 4 % slower).
 - A job that borrowed a card takes longer by the time the service computed meanwhile. A time it
   took itself across such a gap contains the gap. Kernel timing taken from the card's own clock,
   and the many launches before and after, are as on a card of its own.

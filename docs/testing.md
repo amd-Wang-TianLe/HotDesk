@@ -61,10 +61,10 @@ leave nothing behind.
 | s12 not enough free cards: a job waits at its runtime start without a card and takes the cards that become free first; who waits and who does not; timers, signals and a daemon restart while waiting; borrowing an idle card; a script that asks a helper about the cards before it uses one | 73 | ⁴ | ⁴ |
 | s13 a queue ticket (`tools/ticket`), a block of runs that keeps its cards; the daemon replaced while a ticket has them | 34 | - | ⁶ |
 | s14 a container that is stopped and started again keeps its view | 13 | - | ⁶ |
-| s15 stuck jobs: left alone while nobody waits, taken off their cards within milliseconds when somebody does, put back; a launch that computes for long; a dead-lock across eight cards; the daemon killed meanwhile; no room beside the stuck job; `--stuck-end-s`; a debugger on a job that is off; HotDesk stopped meanwhile; a kernel that stays on its card and gets work from its host now and then | 49 | - | ⁶ |
-| s16 somebody compiles next door: step time with and without the rule for the CPUs; who used them is written down; the container of a borrower that waits for its turn | 15 | - | ⁶ |
+| s15 stuck jobs: left alone while nobody waits, taken off their cards within milliseconds when somebody does, put back; a launch that computes for long; a dead-lock across eight cards; the daemon killed meanwhile; no room beside the stuck job; `--stuck-end-s`; a debugger on a job that is off; HotDesk stopped meanwhile; a kernel that stays on its card and gets work from its host now and then | 54 | - | ⁶ |
+| s16 somebody compiles next door: step time with and without the rule for the CPUs; who used them is written down; the container of a borrower that waits for its turn; a job that goes on after a pause | 17 | - | ⁶ |
 | s17 a server that sits on its memory: lends its cards while it has nothing to do and goes first when it has; who borrows and who does not; a command never seen before; memory that does not fit, and what its container can read about that; a few GB more for the owner; owner or borrower killed; an owner that gets stuck itself; three jobs on one card; a further process of a borrower that is off; what `hotdesk cards` says about all this | 45 | - | ⁶ |
-| s18 everything next to an 8-card server at once: one-card jobs, compilers, a stuck job | 130 | - | ⁶ |
+| s18 everything next to an 8-card server at once: one-card jobs, compilers, a stuck job | 126 | - | ⁶ |
 
 The last check of every scenario is "the three HotDesk processes reported no ignored exception
 and no stall of their own" (see `hotdesk/selfcheck.py`).
@@ -85,8 +85,15 @@ all of them on the CPUs and the memory of the card's own socket; see "Two CPU so
 ⁶ New since 2026-12-22 (s13, s14) and 2026-12-29 (s15 to s18); they ran on the MI300X machine with two CPU
 sockets, see "Next to a long-running service" below. On the same day s06 changed (the owner of a lent card
 goes first now), s09 got stuck jobs and restarts while cards are lent, s10 and s11 a part each about them.
-This version passed all 972 checks of the 20 scenarios there. Three of them (s07, s09, s16) had started something too early or did not know
-the words of an error; they were corrected and run again with the same HotDesk.
+This version passed all 975 checks of the 20 scenarios there. Two scenarios had failed at first, were corrected and
+run again with the same HotDesk. In s17 a borrower finished a tenth of a second too early for what it was to show. In s10 the
+program with a timer of its own found no card: the kernel refuses to open the driver when a signal is pending at the wrong
+moment, with or without HotDesk (without it, 2 of 300 opens with a timer of 20 ms), and the runtime does not try again. The test
+program has the driver open before its timer starts now; s12 uses the same program and was run again too. In the runs before, s07,
+s09 and s16 were corrected in the same way. (s09 excuses a command that was reading the card list in the very moment in which it
+killed the viewer, see [limits](limits.md), when it says that it found no card. It knew three ways to say so, and knows "no
+ROCm-capable device is detected" as well now. The check of the step time in s16 had also failed once while containers that HotDesk
+does not manage compiled on the same machine; `hotdesk quiet` named them.)
 
 Totals on these two machines (the version of 2026-12-18): 526 checks on MI308X, 525 on MI300X,
 nothing failed; the version of 2026-12-20: 613 checks on a further MI300X machine, the one of
@@ -275,7 +282,7 @@ programs and with a real model server (vLLM on eight cards, 5.5 ms per step).
 | | off after | back after | meanwhile |
 |---|---|---|---|
 | a program on one card | 6 ms | 4 ms | another program on the same card as fast as alone (0.072 ms per step, alone 0.071) |
-| eight processes that communicate | 22 ms | 30 ms | |
+| eight processes that communicate | 25 ms | 29 ms | |
 | the model server, in the middle of an answer | 70 ms | 58 ms | 40 times in a row: 5.6 - 5.7 ms per step before and after |
 
 *Stuck, or computing for long?* What is seen from outside, once a second:
@@ -298,14 +305,25 @@ programs and with a real model server (vLLM on eight cards, 5.5 ms per step).
 | CPUs of one socket | +2.3 % | +2.7 % | | |
 | CPUs of one socket, smallest share of cache and memory bandwidth | +0.4 % | +1.1 % | +6.2 % | |
 
+That was with other work on the machine. On the same machine at night, with nothing else running, the last row was different
+(112 compile processes, ten turns of 8 s each, against the turns without them next to it):
+
+| CPUs for the compilers | 8 | 10 | 12 | 14 | 16 | 20 | 28 |
+|---|---|---|---|---|---|---|---|
+| the server's step | +0.2 % | +0.4 % | +0.5 % | +0.8 % | +1.9 % | +2.6 % | +4.0 % |
+
+What counts is how many cores of the socket are awake: the server's own threads there ran at 3.3 GHz alone and next to 8 CPUs, at
+3.1 next to 14 and at 3.0 next to 28. Holding the compilers' CPUs at 0.8 or 1.2 GHz, giving them 14 cores with one thread
+each instead of 7 with two, or leaving out the limit of the bandwidth made no difference worth it. A twentieth of the CPUs is the default since.
+
 A lower CPU priority (`cpu.idle`) made no difference at all: what is short is not CPU time.
 
-*In the scenarios.* s16: a program that hands its card new work all the time took 13 % longer per step while
-four containers compiled, and 0.7 % longer with the rule for the CPUs. s18: a small server on eight cards
-computed 12 times for 3 seconds with 14 seconds of nothing in between; while 115 one-card jobs used its
-cards in the pauses, four containers compiled and one job was stuck, its step took 0.5 % longer than when
-it was alone, and the first step after each pause at most 13 ms. The one-card jobs waited 1.4 seconds from
-their launch to their first step (half of them), 13 seconds at most.
+*In the scenarios.* s16: a program that hands its card new work all the time took 14 % longer per step while
+four containers compiled, and 0.2 % longer with the rule for the CPUs; the others stood back 10 ms after it had gone on. s18: a
+small server on eight cards computed 12 times for 3 seconds with 14 seconds of nothing in between; while 111 one-card
+jobs used its cards in the pauses, four containers compiled and one job was stuck, its step took 0.1 % shorter than when
+it was alone, and the first step after each pause at most 15 ms. The one-card jobs waited 2.0 seconds from
+their launch to their first step (half of them), 12 seconds at most.
 
 *Cards together or not at all.* Two days of real use (9,981 jobs, 5,353 of them on several cards), replayed
 eight times with the pauses changed a little: before, 32 to 55 jobs sat on some of their cards for more than

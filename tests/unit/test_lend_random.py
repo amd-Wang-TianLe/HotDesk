@@ -219,6 +219,7 @@ class Actor:
         what[1] -= DT
         if what[1] <= 0:
             self.plan.pop(0)
+            self.fed = None                                # (a request it has not got to is nothing any more to what comes next)
         return bool(self.plan)
 
     def fail(self, why):

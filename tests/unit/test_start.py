@@ -15,6 +15,7 @@ import time
 import types
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+import tidy  # noqa: E402,F401
 from hotdesk import __main__ as cli  # noqa: E402
 from hotdesk import load, seccomp  # noqa: E402
 from hotdesk.daemon import Config, Daemon  # noqa: E402

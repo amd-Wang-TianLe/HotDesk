@@ -370,11 +370,18 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
     (`in_use`: a guest that waits for its turn is not; an owner that has nothing to do is, it must have its CPUs when something
     comes). What an
     8-card server loses next to compilers is memory bandwidth and cache, not cores: with separate cores but on both sockets
-    it was still 5 % slower next to 16 of them, on one socket 2 %, with the smallest resctrl share on top 0.4 %. The same
+    it was still 5 % slower next to 16 of them, on one socket 2 %, with the smallest resctrl share on top 0.4 %. And the clock: with
+    nothing else on the machine 28 CPUs' worth of compilers under all these limits still cost 4 %, because a socket runs the slower the more
+    of its cores are awake; 12 cost 0.5 % (`quiet.background`). Measure such things on a quiet machine: with other work there the clock is
+    down already, and the same 28 seemed to cost 1 %. The same
     limits cost the compilers about half as much time again, which is why short tests do not trigger them.
     - What counts is the time with kernels running, not the time a job has the card (loading would count): busy units whenever we look, or
       a thousand launches since the last look. A job that hands its card one short kernel after the other has none there at most looks,
       and is the one that needs its CPUs most: with the units alone `s16_quiet` found nobody confined for it.
+    - They stand back when the job goes on, not at the next look at the cards (`wakes`, `long_ones`): prefill takes a quarter of a second.
+      So they can also have their CPUs back soon after it has stopped (`CALM_LINGER_S`).
+    - On those few CPUs whoever only compiles comes last (`Fence.weigh`: `cpu.weight` 1 as long as the container has no job for a card). Without
+      that a small job that had computed for 14 s needed 40 s to end, among 112 compilers on 12 CPUs, with its memory on the card (`s18_mixed`).
     - `cpuset.cpus` of a cgroup with processes in it cannot be emptied again once it has been set (ENOSPC): write back what
       `cpuset.cpus.effective` said before (`Fence`). `cpus.json` is there for the next daemon.
     - A list that is not the one we wrote is somebody else's (`docker update --cpuset-cpus` while the container is confined):
@@ -479,6 +486,10 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
 - A job that waits at its runtime start has not reached `t_gpu0` in the C++ test programs (they ask how many
   cards there are first), so its `first_use_s` does not include that wait; in the PyTorch one it does. Use the
   `start_wait` / `start_go` events, or `t_loop0`, to see how long a job waited.
+- A program with a fast timer signal may find no cards, with or without HotDesk: the kernel refuses to open `/dev/kfd` (EINTR)
+  when a signal is pending at the wrong moment, and the runtime does not try again (2 of 300 opens with a 20 ms timer, 57 of 300
+  with a 5 ms one, without HotDesk). `py_torch.py --alarm-ms` therefore opens it before its timer starts. How to tell: the event
+  log has no runtime start (`order`) of that process.
 - A number the kernel gives out is not an identity over time. Mount namespace numbers (the inode of
   `/proc/<pid>/ns/mnt`), like pids, are given again as soon as they are free: a container that is started
   again gets the namespace number it had. To know whether something is the same thing as before, look at
