@@ -5,8 +5,9 @@ Three managed containers (plus an unmanaged one that only asks). At random momen
 of the five kinds through `docker exec`; stand-ins for Claude Code / Codex / Gemini issuing a
 few commands in parallel; jobs of 2 or 4 processes on as many cards; jobs that take a second
 card half-way; jobs that hold their card and do nothing (some wake up again, some hold a lot
-of memory); programs that ask how much memory is left and then take 20-150 GB; status queries;
-jobs killed at a random moment; the daemon restarted now and then; the keeper killed (`kill -9`)
+of memory); jobs whose kernel waits for a flag for most of a minute; programs that ask how much
+memory is left and then take 20-150 GB; status queries; jobs killed at a random moment; the daemon
+restarted now and then, also while cards are lent and jobs are off them; the keeper killed (`kill -9`)
 now and then; the viewer killed or ended normally (as in an upgrade) now and then - each started
 again, the way `hotdesk up` does it.
 
@@ -29,6 +30,8 @@ import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "progs"))
+import common  # noqa: E402
 from lib import KINDS, Bench, sh  # noqa: E402
 
 DUR = float(os.environ.get("SOAK_S", "600"))
@@ -36,7 +39,7 @@ SEED = int(os.environ.get("SOAK_SEED", "1"))
 CAP = int(os.environ.get("SOAK_CAP", "22"))             # commands in flight at most
 KILLS = os.environ.get("SOAK_KILLS", "1") == "1"        # also kill the viewer and the keeper now and then
 IDLE = 30
-GATE = ("--idle-lend-s", str(IDLE))
+GATE = ("--idle-lend-s", str(IDLE), "--lend-after-s", "10", "--stuck-s", "15")
 rng = random.Random(SEED)
 b = Bench("s09_soak", f"长时间混跑：{DUR / 3600:.1f} 小时随机混合，独立检查程序全程盯着")
 if os.environ.get("HOTDESK_TRACEMALLOC"):                # diagnostics run: a fresh viewer that records where its memory goes
@@ -67,7 +70,7 @@ foot0 = footprint()
 K = list(KINDS)
 SECS = (2.0, 3.0, 5.0)                                  # a few fixed lengths: results are compared with stored references
 handles, count, n = [], {}, [0]
-restarts, skipped, kills = [], [0], []
+restarts, lent_then, kills = [], [0], []                 # (lent_then: restarts while cards were lent)
 
 
 def lab(tag):
@@ -145,12 +148,17 @@ def victim():
     threading.Timer(rng.uniform(0.6, 8.0), b.kill_in, args=(c, j.label)).start()
 
 
+def stuck():
+    label = lab("D")
+    j = b.add(label, "stuck", rng.choice(cs), iters=0,
+              argv=["/out/build/hip_stuck", "--label", label, "--device", "0", "--mode", "spin", "--iters", "500", "--release-s", str(rng.choice([25, 40, 55]))])
+    go(j, "卡死一阵")
+
+
 def restart():
-    """Restart the deciding half - at a moment when no card is lent (after a restart nobody remembers loans)."""
+    """Restart the deciding half, whoever is on the cards as whose guest at that moment."""
     st = b.status()
-    if any(j.get("state") == "lent" for c in st.get("cards", []) for j in c["jobs"]):
-        skipped[0] += 1
-        return False
+    lent_then[0] += any(j.get("state") == "lent" for c in st.get("cards", []) for j in c["jobs"])
     b.gate_start(*GATE, keep_events=True)
     restarts.append(time.time())
     return True
@@ -191,7 +199,7 @@ def part_kill(part):
     kills.append((t_sig, part, sig))
 
 
-ACTIONS = [(single, 34), (agent, 12), (multi, 9), (second, 4), (holder, 4), (sizing, 6), (query, 14), (victim, 7)]
+ACTIONS = [(single, 34), (agent, 12), (multi, 9), (second, 4), (holder, 5), (sizing, 6), (query, 14), (victim, 7), (stuck, 1)]
 t0 = time.time()
 t_restart = t0 + rng.uniform(240, 420)
 t_kill = {"viewer": t0 + rng.uniform(100, 200), "keeper": t0 + rng.uniform(430, 520)} if KILLS else {}
@@ -237,7 +245,7 @@ def no_gpu_at_kill(j):
     launched, or it had waited for free cards at its runtime start and was let go at that instant)."""
     began = ([j.t_launch] if j.t_launch else []) + let_go.get(j.label, [])
     return bool(any(-0.5 < t - x < 8.0 for t in v_killed for x in began)
-                and re.search(r"No HIP GPUs|hipInit|hipGetDeviceCount|NoDevice|no device", (j.err or "") + (j.out or "")[-600:], re.I))
+                and re.search(r"No HIP GPUs|hipInit|hipGetDeviceCount|NoDevice|no device|no ROCm-capable device", (j.err or "") + (j.out or "")[-600:], re.I))
 
 
 for j in jobs:
@@ -251,6 +259,8 @@ for j in jobs:
         continue
     if j.kind in ("probe", "harness"):
         good = j.rc == 0
+    elif j.kind == "stuck":                              # (how many steps it did is known only when it is done)
+        good = j.rc == 0 and bool(j.result) and j.checksum == common.reference_checksum(j.n, j.result["iters"])
     else:
         want = b.reference(j.n, j.iters)
         parts = getattr(j, "parts", {})
@@ -308,8 +318,9 @@ relief = {tuple(sorted((name.get(e["job"], "?"), name.get(x, "?")))) for e in ev
 long_loans = [o for o in loans if o["both_computing"] * iv > 1.0 and tuple(sorted(o["jobs"])) not in relief]
 b.check("检查程序（只读驱动的记录）全程采样：没有两个任务同时在一张卡上算", not wrong,
         f"{b.referee.get('samples', 0)} 次采样" + ("；" + "; ".join(f"卡 {o['card']} {o['jobs']} 同时在算 {o['both_computing'] * iv:.2f} 秒" for o in wrong[:5]) if wrong else ""))
-b.check("借出去的卡：原主人醒来到被按住之间，和借用的任务同时在算的时间都很短", not long_loans,
-        f"借卡 {len([e for e in ev if e['ev'] == 'lend'])} 次，其中原主人醒来被按住 {len([e for e in ev if e['ev'] == 'paused'])} 次；"
+b.check("借出去的卡：原主人醒来到借用的停下之间，两个任务同时在算的时间都很短", not long_loans,
+        f"借卡 {len([e for e in ev if e['ev'] == 'lend'])} 次；为原主人醒来停下借用的 {len([e for e in ev if e['ev'] == 'off' and e['why'] == 'owner'])} 次，"
+        f"停下卡死的 {len([e for e in ev if e['ev'] == 'off' and e['why'] == 'stuck'])} 次；"
         f"同时在算最长 {max((o['both_computing'] * iv for o in loans), default=0):.2f} 秒"
         + ("；超过 1 秒的：" + "; ".join(f"{o['jobs']} {o['both_computing'] * iv:.2f} 秒" for o in long_loans[:4]) if long_loans else ""))
 coexist = [o for o in over if o["both_computing"] == 0 and o["seconds"] > 0.5 and tuple(sorted(o["jobs"])) not in pairs]
@@ -325,10 +336,10 @@ grow = {k: {"fds": foot1.get(k, {}).get("fds", 0) - v["fds"], "rss_mb": foot1.ge
 b.check("门卫的三个进程没有越跑越大：打开的描述符没有增加，内存增长有限",
         all(k in foot1 for k in foot0) and all(g["fds"] <= 12 and g["rss_mb"] <= 150 for g in grow.values()),
         "；".join(f"{k}：描述符 {foot0[k]['fds']} → {foot1.get(k, {}).get('fds')}，内存 {foot0[k]['rss_mb']} → {foot1.get(k, {}).get('rss_mb')} MB" for k in foot0))
-errs = [e for e in ev if e["ev"] in ("error", "view_failed", "pause_failed")]
+errs = [e for e in ev if e["ev"] in ("error", "view_failed", "pause_failed", "off_failed")]
 n_vk, n_vt = sum(p == "viewer" and g == "KILL" for _, p, g in kills), sum(p == "viewer" and g == "TERM" for _, p, g in kills)
 n_v, n_k = n_vk + n_vt, sum(p == "keeper" for _, p, _g in kills)
-b.check("整个过程门卫没有报过内部错误", not errs, f"daemon 被重启 {len(restarts)} 次（另有 {skipped[0]} 次因为有卡借出而推迟）"
+b.check("整个过程门卫没有报过内部错误", not errs, f"daemon 被重启 {len(restarts)} 次（其中 {lent_then[0]} 次正有卡借出）"
         + (f"，viewer 被强杀 {n_vk} 次、正常结束 {n_vt} 次，keeper 被强杀 {n_k} 次" if KILLS else "") + (f"；{errs[:3]}" if errs else ""))
 if KILLS:
     back = [e for e in ev if e["ev"] == "keeper_back"]

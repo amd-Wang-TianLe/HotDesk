@@ -173,10 +173,11 @@ docker stop -t 30 hotdesk && docker rm hotdesk    # way one (stop, not rm -f: it
    free ones first; `rocm-smi` still shows physical numbers.
 3. **Status tools show your own load.** In `rocm-smi` / `amd-smi` your own jobs appear as they
    are; cards used by other agents or containers look idle.
-4. **A job that holds a card and does nothing lends it.** After 10 minutes without activity (and
-   with little memory on the card) the card is lent to a waiting job; if the holder wakes up
-   while the card is still in use it is held until the borrower is done, then continues. It is
-   never killed.
+4. **A card whose job does nothing is lent.** After 30 seconds without anything on the card, a
+   waiting job that fits into the memory that is left may use it. The owner goes first:
+   the moment it computes again the borrower's work is taken off the card, and goes on later. The
+   same happens to a job that is stuck on its cards while others wait. Nothing is killed. Long
+   runs and timing next to other work: [docs/long-services.md](docs/long-services.md).
 5. **Register a home-made workflow by name**, otherwise the commands it issues in parallel count
    as one job and use a card together (`hotdesk status` points this out):
    `sudo bin/hotdesk up -- --harness 'my_workflow\.py$'`.
@@ -188,7 +189,8 @@ docker stop -t 30 hotdesk && docker rm hotdesk    # way one (stop, not rm -f: it
 | | |
 |---|---|
 | How it works (the three processes, where the gate is, the read-only view) | [docs/how-it-works.md](docs/how-it-works.md) |
-| The rules in detail: what a job is, which cards, what queries show, lending | [docs/rules.md](docs/rules.md) |
+| The rules in detail: what a job is, which cards, what queries show, lending, stuck jobs | [docs/rules.md](docs/rules.md) |
+| Servers, replays and benchmarks that run for long: how they share the machine, whether their timing was clean | [docs/long-services.md](docs/long-services.md) |
 | Running, stopping, upgrading, systemd, what happens when a process dies | [docs/operations.md](docs/operations.md) |
 | Putting a task under HotDesk: starting the containers, what to tell the agents, tests that keep a card briefly | [docs/agents.md](docs/agents.md) |
 | Options | [docs/configuration.md](docs/configuration.md) |

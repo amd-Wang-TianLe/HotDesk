@@ -10,6 +10,8 @@ happens when its parts are restarted or the whole thing is removed.
      the keeper is killed: what happens to containers started before, and to new ones
      upgrade: the three processes are ended one after another (the documented procedure)
   E  HotDesk is stopped and removed while containers are running
+  F  what it does to running jobs works from inside its own container too: a stuck job makes room for the one that waits,
+     a container without a job on a card is kept to some of the CPUs while somebody computes
   G  "way two" of the README: started on the host with `sudo bin/hotdesk up`, stopped with Ctrl-C
   H  the example systemd unit (deploy/hotdesk.service), installed for the test only
 """
@@ -19,7 +21,9 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from lib import HD, IMAGE, PREFIX, Bench, serial, sh  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "progs"))
+import common  # noqa: E402
+from lib import HD, IMAGE, N, PREFIX, Bench, serial, sh  # noqa: E402
 
 b = Bench("s11_deploy", "部署：按 README 作为一个容器运行；重启它的各部分、卸载它时会怎样")
 b.gate_stop()
@@ -28,7 +32,7 @@ sh(["sudo", "-n", "pkill", "-f", "hotdesk keeper"])
 time.sleep(1.0)
 sh(["sudo", "-n", "rm", "-f", "/run/hotdesk/seccomp.json", "/run/hotdesk/status.json"])
 NAME = PREFIX + "hotdesk"
-r = sh(["bash", os.path.join(HD, "deploy", "hotdesk-container.sh"), "--", "--no-spread"],
+r = sh(["bash", os.path.join(HD, "deploy", "hotdesk-container.sh"), "--", "--no-spread", "--stuck-s", "8", "--calm-after-s", "2"],
        env=dict(os.environ, HOTDESK_IMAGE=IMAGE, HOTDESK_NAME=NAME), timeout=120)
 up = b.wait_for(lambda: os.path.exists("/run/hotdesk/status.json") and os.path.exists("/run/hotdesk/seccomp.json"), 30)
 b.check("按 README 起一个容器，HotDesk 就绪", r.returncode == 0 and up, (r.stdout + r.stderr).strip()[-300:])
@@ -93,6 +97,27 @@ b.check("C. 没登记的自写 workflow 两条命令同时上了一张卡：`hot
         "note:" in st and "--harness" in st, next((x.strip()[:200] for x in st.splitlines() if x.startswith("note:")), "没有提示"))
 b.referee_stop()
 b.check_exclusive(expect_overlap=(("U0", "U1"),))
+
+# F
+c3 = b.container("d3")
+ncpu = lambda c: int(sh(["docker", "exec", c, "nproc"]).stdout or 0)
+b.referee_start()
+b.teach(("hip", c2))
+X = b.add("X", "stuck", c1, iters=2000, argv=["/out/build/hip_stuck", "--label", "X", "--device", "0", "--mode", "spin", "--iters", "2000", "--release-s", "34"])
+Y = b.add("Y", "hip", c2, seconds=12.0, device=0, at=5.0)
+before = ncpu(c3)
+h = b.start([X, Y])
+fewer = b.wait_for(lambda: 0 < ncpu(c3) < before, 40, 0.5)
+during = ncpu(c3)
+b.wait(h, 120)
+b.check_results([Y])
+off = [e for e in b.events_list() if e["ev"] == "off" and e.get("why") == "stuck"]
+b.check("F. HotDesk 自己在容器里：卡死的任务照样能从卡上拿下来让给等的人，之后放回去，自己跑完，结果正确",
+        len(off) >= 1 and Y.rc == 0 and X.rc == 0 and X.checksum == common.reference_checksum(N, (X.result or {}).get("iters", 0))
+        and bool(Y.result) and Y.result["t_loop0"] < X.result["t_end"], f"拿下来 {len(off)} 次，用了 {off[0]['took_s'] * 1000:.0f} 毫秒；exit {X.rc}" if off else f"没有拿下来；exit {X.rc}")
+b.check("F. 有任务在算的时候，没在用卡的容器只能用一部分 CPU，算完又都能用", fewer and b.wait_for(lambda: ncpu(c3) == before, 15, 0.5), f"{before} 个 → {during} 个 → {ncpu(c3)} 个")
+b.referee_stop()
+b.check_exclusive(expect_overlap=(("X", "Y"),), lingering=("X",))
 
 # D
 old = inside("viewer")

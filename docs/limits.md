@@ -13,8 +13,14 @@ processes in the container, changed files and program output are identical. The 
 2. 166 read-only mounts under `/sys` (8-card machine): identity and status files of the cards,
    their hwmon directories, the driver's process list.
 3. When a job queues, its first call on a card takes longer.
-4. In the rare case of a lent card whose holder wakes up, the holder's processes are held for a
-   while; during that time their cgroup path is one level deeper.
+4. A job that uses a lent card, or one that is stuck while others wait, may have its work taken off
+   the card for a while. Nothing in the process changes and no signal arrives; its kernels take
+   longer to come back, and a time it takes itself across the gap contains the gap. Only when that
+   cannot be done (a debugger is attached to the borrower) are the owner's processes held instead;
+   during that time their cgroup path is one level deeper.
+5. While a long job computes in another container, a container without a job on a card may use fewer
+   CPUs: `nproc` and `sched_getaffinity` show that many. A program that counts the CPUs once, at its
+   start, keeps the number for as long as it lives.
 
 ## Known limits
 
@@ -49,13 +55,11 @@ processes in the container, changed files and program output are identical. The 
     the first time can still be guessed wrong. In twelve replays of 20 hours of real use, 14 of
     the 15 waits of more than five minutes behind a busy card that remained had this cause, the
     longest 32 minutes. The same program started a second time does not get there.
-  - How many cards a job needs is a guess: what the same command used last time in this
-    container; otherwise the number of its processes that run the same program; for a single
+  - How many cards a job needs is a guess where its command line does not say it: what the same
+    command used last time in this container; otherwise the number of its processes that run the same program; for a single
     process, what its program used last time (in this container, if it was seen there). A job
-    that turns out to need more takes what is free and waits for the rest while holding the
-    others (in the replay 11 of 1,289 jobs, first runs of a program; the version before guessed
-    too few for 283). The cards it holds meanwhile are idle; other jobs use the remaining free
-    cards.
+    whose processes come for more cards than that gets none of them until all are free. Only a job
+    that takes a further card later, while it is on its first ones, holds those while it waits.
   - A program that starts several processes which all initialise the GPU runtime looks like a
     job of as many cards the first time it is seen - also when none of them uses a card (eight
     parallel compile processes that call `torch.cuda.is_available()`). If fewer cards are free
@@ -75,14 +79,54 @@ processes in the container, changed files and program output are identical. The 
     (12 agents: 14 % of their time instead of 7 %; see [operations](operations.md), "How many
     agents fit on one machine"). That experiment has not been repeated with the rule; the replay
     of real use is in [Tests and results](testing.md).
+- What a job does is judged from outside, and a judgement can be wrong. That is why nothing is
+  ended by default, and why everything HotDesk does to a running job can be undone:
+  - Nobody knows how much memory a command will want that was never seen before. It may borrow a card on which
+    some GB are left; if it then asks for more than that, the one allocation waits until it fits - beside a service
+    that never ends that can be for ever, although another card is free by now: a job cannot change cards. (What it
+    waits for: `cat /sys/class/kfd/kfd/proc/hotdesk` in its container.) End it and start it again: HotDesk knows
+    then how much it wants, also in another container. If such a command asks how much memory is left it is told what it
+    would find alone on the card, not the little that is left: programs that ask give up when it is not enough.
+  - A stuck job that holds most of a card's memory leaves no room for anybody. It is only shown as
+    `stuck` (unless `--stuck-end-s` is set).
+  - A kernel that stays on its card and waits for work is put back when its host writes into host memory that the
+    program has allocated through the GPU runtime or registered with it. Work it is given in another way - in the
+    card's own memory, or in memory of which the driver is not told where it is - is not seen: then it has its card
+    back when nobody needs it, or for a moment after a minute, after two more and so on.
+  - A job that is off its cards has no way of knowing. Its own time limits (`timeout`, a watchdog in
+    a communication library) run on and may end it.
+  - A job that a debugger, `strace` or a checkpointing tool is attached to cannot be taken off a card. A stuck
+    one is left alone then; one that has borrowed a card has its processes held while the owner computes. If somebody
+    attaches to a job whose work is off its cards, it is put back when they have left, not before.
+  - Taking work off a card, and putting it back, makes the driver load its list of queues anew on every
+    card that job sees. What computes there is interrupted for a moment (0.8 ms measured on an MI300X machine) - as it is each time
+    any GPU program on the machine ends.
+  - A card that hangs in its hardware (its queues cannot be saved any more) is reset by the driver when
+    a job is to be taken off it, and the cards linked to it with it. The same happens when that job is
+    killed, or when any other GPU program on the machine ends.
+  - Taking work off a card needs a driver that has the checkpoint entry (amdgpu of Linux 5.18, or a
+    ROCm driver of about that age or newer) and a kernel that lets root attach to processes (`kernel.yama.ptrace_scope`
+    below 3). HotDesk tries it at its start on a process of its own; where it does not work
+    (`hotdesk status` says so; the reason: `can_take_off` in the first line of the event log) cards are lent by the 10-minute rule only.
+- CPUs are kept free for a computing job only as far as the managed containers go. Other containers,
+  sessions and services of the host are not touched; who used how much is written down
+  (`hotdesk quiet`), and so is what a managed container used whose own list of CPUs (`--cpuset-cpus`)
+  has none in common with those set apart: it stays on its own. Cache and memory bandwidth are limited
+  on Intel processors only (resctrl with the bandwidth in percent); on others the CPUs are set apart
+  and nothing else. On a machine with two sockets the same program can take several percent longer
+  per step when the kernel happens to run it on the socket its card is not on (4 % measured on an
+  MI300X machine), with HotDesk or without it: numbers that are compared should come from containers
+  that keep to the card's socket (`--cpuset-cpus`, `--cpuset-mems`).
 - A Python program that gets Ctrl-C while waiting exits when its turn comes (Python handles
   Ctrl-C only when the library call it is in returns). `kill` and `timeout` act at once.
 - A command that puts its work in the background and exits, where the work touches a card only
   later: queueing is fine, but for queries it counts as "a command that came in from outside".
 - If the keeper and the daemon are gone at the same time (e.g. all of HotDesk is removed by
   force), GPU calls in managed containers fail until it runs again; see [Running, stopping and upgrading](operations.md).
-- If the daemon is killed with `kill -9` while it holds a job, that job stays held until a daemon
-  runs again (which releases it at once).
+- If the daemon is killed with `kill -9` while it holds a job, has taken one off its card or keeps containers
+  to some of the CPUs, that stays so until a daemon runs again. The new one puts right what the old one wrote
+  down (`off.json`, `cpus.json`) and goes on from it (`books.json`: whose card is lent to whom, who is
+  stuck). If all of HotDesk was removed by force (`docker rm -f`), start it once more and stop it normally.
 - A program started during the two or three seconds in which the viewer is being restarted sees
   the cards in physical order: it is not steered to a free card and queues for the card number
   its code names; queries made in that moment show other users' load.
@@ -90,7 +134,7 @@ processes in the container, changed files and program output are identical. The 
   very moment the viewer crashes or is killed with `kill -9` fails with "no GPU found"; run it
   again. Ending the viewer normally (an upgrade) does not have this problem.
 - A job that crashed, whose crash dump is still being written and which holds more than 10 % of
-  the card's memory: whoever waits for that card waits until the dump is written (possibly
-  minutes).
+  the card's memory: only a job that fits beside it can get the card meanwhile, any other
+  waits until the dump is written (possibly minutes).
 - The profile equals `seccomp=unconfined` plus five notify rules. For a container that used
   Docker's default profile this is a loosening.

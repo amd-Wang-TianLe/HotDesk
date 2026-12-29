@@ -32,7 +32,8 @@
   to the dump file; until then it keeps its card memory and its card (about 3 minutes measured
   for a PyTorch process). HotDesk recognises that state: if the job holds less than 10 % of the
   card's memory, the card is lent to whoever waits at once (`hotdesk status` shows the crashed
-  job as `lent`); a job holding more keeps the card until the dump is written.
+  job as `lent`); beside a job holding more, only a waiting job that fits into the rest gets the card
+  before the dump is written.
 - `hotdesk status` prints a note when one job has different programs on one card at the same
   time: most likely a home-made workflow that is not registered (see [The rules in detail](rules.md)).
 
@@ -73,8 +74,10 @@ waiting:
 | `in use` | this job is on this card |
 | `free` | nobody is |
 | `outside` | a process HotDesk does not manage uses the card; HotDesk does not hand it out |
-| `lent` | this job holds the card but has done nothing for long; the card is lent to another job |
-| `held` | after its card was lent it wants to use it again while the borrower is still there: it is held and continues by itself when the borrower leaves |
+| `lent` | this job is on the card but does nothing there; the card is lent to another job, which gives it back the moment this one computes again |
+| `off` | this job's work has been taken off the card for a while: it borrowed the card and the owner is computing, or it is stuck and others use its cards. It goes on by itself |
+| `stuck` | this job has something on the card and gets nowhere; nobody who waits fits beside it (or nobody waits) |
+| `held` | after its card was lent it wants to use it again while a borrower is there that cannot be taken off: it is held and continues by itself when the borrower leaves |
 | `shared` | two jobs really share the card (let through by HotDesk when multi-card jobs waited for each other) |
 | `waiting:` | jobs that wait, and for how long. `card N`: the job has its cards fixed and waits at the gate for that one. `N free cards`: fewer cards are free than the job needs, so it has not been shown any yet (it waits at its runtime start, holding nothing) and takes whichever become free first |
 
@@ -107,6 +110,32 @@ last 10 min   cards with a job on them: 89 % of the time   (per card: 100 90 91 
 
 The example is from an 8-card machine on which 12 agents were optimizing kernels, each in its own container (a test of theirs holds one card for one to two minutes): too many for that machine - one agent in six is waiting at any time. `--json` prints the same
 numbers for a monitoring system.
+
+## Were the CPUs calm: `hotdesk quiet`
+
+`quiet` lists the jobs that ended in the last hour (`--minutes`) and those still running, and below each
+who else on the machine used a core or more while it computed: container, session or service, how many
+cores, from when to when. A server's time per step suffers from that; see
+[Long-running services](long-services.md). `--container <id or name>` for one container, `--json` for
+scripts. Containers that were told to stand back are not listed: what they may still use has been
+measured not to matter.
+
+## Was a job alone on its cards: `hotdesk cards`
+
+The same question for the cards. For every job that had a card in the time that is asked about (`--from 14:05
+--to 15:05`, or the last `--minutes`): who else computed on its cards and when, and when its own work was off them.
+
+```
+$ bin/hotdesk cards --container my-server --from 14:00 --to 15:00
+14:02:11-now       [3f2a9c1d7e10] (my-server) vllm serve /models/... --tensor-parallel-size 8   card 0,1,2,3,4,5,6,7
+    others used its cards 2 times (41s of card time), its own work was off them or held 0 times
+    14:12:40-14:13:10      30s  card 3: used by [77aa01c2d3e4] (dev-7) python3 test_topk.py
+    14:31:02-14:31:13      11s  card 0: used by [77aa01c2d3e4] (dev-7) python3 test_topk.py
+    elsewhere on the machine: work taken off a card or put back 1 times, 14 GPU programs ended (each of these interrupts what computes on the other cards for a moment)
+```
+
+While somebody else used a card the job itself had nothing to do there: whoever came first goes first. `--job
+<text>` picks jobs by their command, `--json` has everything, with times in seconds since 1970.
 
 ## How many agents fit on one machine
 
@@ -149,12 +178,13 @@ of the real ones and checked against real sessions at 12):
   a machine.
 - **"Cards taken" alone does not tell either**: with single-card jobs waiting starts when the
   cards are taken about 75 % of the time, with jobs that need all cards already at 40 %.
-- **Do not mix job sizes on one machine if you can avoid it.** A job that needs all cards
-  takes the free ones and waits for the rest, and nobody else is let on meanwhile. Measured: six
+- **Do not mix job sizes on one machine if you can avoid it.** A job that needs all cards waits
+  until all are free. Measured before its cards were given together or not at all: six
   single-card agents together with one agent whose tests need all 8 cards waited 25 % of their
   time (the 8-card one 47 %), and a third of the card time went to cards that were taken but still
-  waiting for the others - the last line of `hotdesk load` prints that share. On separate
-  machines none of them would have waited.
+  waiting for the others - the last line of `hotdesk load` prints that share. That third is gone
+  now; that everybody waits for the large job to come and go is not. On separate machines none of
+  them would have waited.
 - Timing stays exact under sharing: the same kernel scored 2.3215-2.3255 alone and 2.3139-2.3291
   while 12 agents shared the 8 cards.
 

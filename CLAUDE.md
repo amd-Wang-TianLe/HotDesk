@@ -15,32 +15,44 @@ the GPU parts of `/sys` in each managed container. Nothing runs inside the conta
 
 ```
 hotdesk/
-  __main__.py     command line: up | keeper | viewer | daemon | profile | status | load
+  __main__.py     command line: up | keeper | viewer | daemon | profile | status | load | quiet | cards
   keeper.py       holds the seccomp notify fds, forwards parked calls to the daemon (no policy in it)
   daemon.py       everything that decides: the gate, card order per job, queries, lending, hand-over
   policy.py       who gets which card when          - pure bookkeeping, no I/O, time is passed in
   jobs.py         which command a process belongs to - reads /proc through a replaceable reader
   looks.py        what a card's status files say when idle - pure bookkeeping
   pause.py        hold / release processes with the cgroup freezer
+  gpupause.py     take a process's work off its cards and put it back, from outside (the driver's own checkpoint entry)
+  progress.py     does what a job has on its cards get anywhere? - pure bookkeeping, plus reading the queues' positions
+  quiet.py        CPUs: keep containers to some of them (cpuset, resctrl), and who used how many - files under /sys only
   viewer.py       the per-container views: who reads, what they may see
   viewfs.py       the FUSE file system itself (raw kernel protocol, no libfuse)
   selfcheck.py    each process prints an exception its loop survived, and where it stands when the loop stops
   load.py         how full the machine was over the last minutes, from the event log (read-only, pure)
+  beside.py       who else computed on a job's cards, and when its own work was off them, from the event log (read-only, pure)
   seccomp.py  listener.py  profile.py    talking to the kernel and to runc
   devices/amd_kfd.py                     the only device-specific file (ioctl numbers, sysfs paths, status files)
 bin/hotdesk       runs the command line from a checkout
 deploy/           hotdesk-container.sh (run as one container), hotdesk.service (systemd example)
 tests/unit/       no GPU needed: test_jobs, test_policy, test_looks, test_viewfs, test_selfcheck, test_load, test_order, test_start, test_view_restart,
-                  test_churn (made-up jobs through the daemon's start rules on a simulated clock); test_pause needs root + cgroup v2; test_view_detach needs root + the AMD driver's files (a real view, a real viewer);
+                  test_progress, test_quiet, test_beside, test_status, test_lend (jobs on a made-up machine, made_up.py: lending, stuck jobs, memory that does not fit),
+                  test_lend_random (the same machine for made-up hours: jobs that compute, idle, get stuck, want more memory, are killed; daemons replaced,
+                  debuggers attached; also fails when a card stays unused that somebody could use),
+                  test_churn (made-up jobs through the daemon's start rules on a simulated clock); test_pause needs root + cgroup v2; test_gpupause needs root + the AMD driver (no card is used); test_view_detach needs root + the AMD driver's files (a real view, a real viewer);
                   test_ticket.sh (what tools/ticket does around the command it runs, tried without cards)
-tests/gpu/        scenarios on real cards (s00 ... s12, s14), lib.py = the bench, run_all.sh, in_container.sh (no sudo)
+tests/gpu/        scenarios on real cards (s00 ... s18), lib.py = the bench, run_all.sh, in_container.sh (no sudo)
 tests/progs/      five test programs doing the same work (Python, Python-then-compile, HIP, assembly, prebuilt binary);
-                  build.sh and the Python one take the compile target from the machine's cards (gfx942, gfx950 ...)
+                  build.sh and the Python one take the compile target from the machine's cards (gfx942, gfx950 ...);
+                  hip_stuck (a kernel that waits for a flag, one that computes for long, one that stays and serves requests), py_dist (eight processes that
+                  communicate; a dead-lock; a small server), py_owner (sits on its memory and computes now and then),
+                  py_steps (hands its card new work all the time), compile_load (what an agent does most of the time)
 tests/probes/     q_all.py (asks about the cards in five ways), inspect_proc.py, early probes;
                   view_relay_race.py / view_kill_hang.py: bursts of jobs while the viewer is killed or ended;
                   count_mp.py: what the count of a command's processes makes of Python's multiprocessing (no card needed);
-                  timing_ab.py: the same program with and without HotDesk in random order - does HotDesk slow it down, or
-                  does the machine drift?
+                  calls.py: what it costs a program that its calls pass through HotDesk;
+                  gpu_pause.py: takes a program off its card and puts it back by hand; next_card.py: what that does to a program on another card;
+                  activity.py: what the card's count of memory activity says about stuck, resident and working kernels; timing_ab.py: the same program with and
+                  without HotDesk in random order - does HotDesk slow it down, or does the machine drift?
 tests/fake/       stand-ins that spawn commands the way Claude Code / Codex / Gemini CLI do
 tools/            referee.py (independent check from driver records), observe.py (log-only gate), make_diagram.py,
                   replay_log.py (a real event log through the daemon's own start rules, on a simulated clock);
@@ -52,16 +64,17 @@ docs/             user documentation (English), docs/zh-CN/ (Chinese), docs/img/
 ## Running the tests
 
 ```bash
-for t in jobs policy looks viewfs selfcheck load order start churn view_restart; do python3 tests/unit/test_$t.py | tail -1; done
+for t in jobs policy looks viewfs selfcheck load order start churn view_restart progress quiet beside lend lend_random status; do python3 tests/unit/test_$t.py | tail -1; done
 bash tests/unit/test_ticket.sh                 # the queue ticket without cards: PASS / FAIL lines, about 25 s
 sudo python3 tests/unit/test_pause.py          # root + cgroup v2
 sudo python3 tests/unit/test_view_detach.py    # root + a machine with AMD GPUs
+sudo python3 tests/unit/test_gpupause.py       # the same
 
 # On a machine with AMD GPUs, docker and sudo (the scenarios start HotDesk and their own containers):
 export HD=$PWD RUN=<a writable directory> HD_PREFIX=<prefix for test container names>
 docker run --rm --device /dev/kfd --device /dev/dri -v $HD:/hd:ro -v $RUN:/out <image> bash /hd/tests/progs/build.sh /out/build
 mkdir -p $RUN/prebuilt && cp $RUN/build/{co_loader,lcg_prebuilt.co,rawdoor} $RUN/prebuilt/
-bash tests/gpu/run_all.sh                      # all scenarios, about 50 minutes; logs in $RUN/<scenario>.log
+bash tests/gpu/run_all.sh                      # all scenarios, about 90 minutes; logs in $RUN/<scenario>.log
 bash tests/gpu/run_all.sh s04_cards s05_queries
 SOAK_S=10800 python3 tests/gpu/s09_soak.py     # the long mixed run (default 600 s)
 ```
@@ -92,8 +105,12 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
    again. What cannot be saved: a program in the middle of reading the card list at the instant
    the viewer is killed. If keeper and daemon are gone together, GPU calls in managed containers
    fail - say so in the docs rather than hide it.
-3. **Nobody stays held without a daemon that remembers why.** The daemon thaws on exit and
-   thaws leftovers at start (`pause.cleanup_leftovers`).
+3. **Nobody stays held, or off a card, without a daemon that remembers why.** The daemon thaws and
+   puts back on exit, and does the same with leftovers at start (`pause.cleanup_leftovers`,
+   `release_left_off`: who is off is in `off.json` BEFORE it is taken off). What cannot be seen from
+   outside is written down four times a second for the next daemon (`save_books`: whose card is lent
+   to whom, who is stuck, where the processes keep the positions of their queues). Without that a
+   stuck job would be let back onto a card that somebody computes on, and block it for good.
 4. **A card is handed on only when the previous job's memory is back.** The driver clears memory
    before releasing it (about 0.03 s per GB). `Daemon.unaccounted` compares the card's used
    memory with what *live* processes hold; a process that has exited keeps its driver records for
@@ -102,7 +119,12 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
    little memory while they wait at the gate; counting them as outside users blocks the card for
    everybody, themselves included. A process of a managed container found on a card without
    having come through this daemon (it was there before a full restart) is adopted as its job
-   (`scan`), whenever it shows up - not only when the daemon starts.
+   (`scan`), whenever it shows up - not only when the daemon starts. But that it has memory there proves nothing: a program that
+   is about to create its first queue has allocated the buffers of that queue already (over a hundred MB, by a call the gate does
+   not see), and waits at the door like that. A queue there counts; without one what the daemon before us has written down, or
+   that it stays like that for three seconds without waiting at the door (`adopt_existing`, `memory_on`, `SEEMS_S`). The first version
+   went by the memory: after a new daemon, and again after a new keeper, a waiting job computed beside the running one for a second
+   (`s07_faults` part E, `s11_deploy` part D).
 6. **Queries never reach the gate, and a reader sees real numbers only for cards its own agent
    has a job on.** Everything else shows the idle look - a free card too (another agent's program
    starting its runtime touches every card for an instant).
@@ -128,7 +150,8 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
     has just gone to the next one made, and a container that was started again three times had the same
     number each time. The first version of this compared the numbers; its unit test passed (it made the
     numbers up) and on real cards the view came back only when a GPU program started (`s14_restart` part B).
-11. **A loop that swallows an exception or stands still says so.** keeper, daemon and viewer are
+11. **A loop that swallows an exception or stands still says so** - and one thing that fails must not keep the others from being done
+    (`tried`): a process whose name is cut in the middle of a character once stopped all lending and giving back. keeper, daemon and viewer are
     single loops; `selfcheck.Watch` prints what a loop survived and, after 5 s without a round,
     where every thread stands. Every scenario fails if anything was printed (`Bench.self_reports`).
     The view descriptors are read without blocking, each request is handled on its own, and every
@@ -188,8 +211,8 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
       Only for a program known to use cards is that long (its loading time); one we cannot tell gets
       `START_KEEP_NEW_S`. Three in four of those never come: with a minute each, eight parallel compile processes
       closed the whole empty machine to three real jobs for a minute.
-    - A job that takes fewer cards than it needs and waits at the gate for the rest (its number was guessed too
-      low) holds newcomers back only while it is about to get a card (`Policy.holds_back`), not while it waits
+    - A job that is on some cards and waits at the gate for a further one (its number was guessed too low, or its program
+      takes another card half-way) holds newcomers back only while it is about to get a card (`Policy.holds_back`), not while it waits
       behind a running job. Its cards are fixed: free cards that are not among them are of no use to it.
     - A later job may pass an older one that still lacks cards only if that does not delay the older one
       (`start_head`, `may_pass`). Without this the worst replays of real use showed hour-long waits. "Does not
@@ -227,21 +250,146 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
     judge a change of the rule before it meets real cards (which card a job gets depends on who came a second
     earlier: it replays several times with jittered pauses; give it `--groups` or it is far too pessimistic).
 
-15. **A reserved card is still seen by every container; hiding it in the view alone breaks every program**
-    (`--reserve-cards`). A reserved card is never handed out and comes last in every job's card order, but programs
-    count it: a job that touches it - a job on all cards, one told to use "cards 4,5,6,7", `cuda:7` on an 8-card
-    machine - takes what it can get and waits for the reserved card for ever with the others in its hands (a job that
-    needs more cards than can be given is let go at its start, 14: the number may be a wrong guess). Tell the tasks:
-    use the cards from 0, at most as many as can be given (docs/agents.md).
+15. **A reserved card is still seen by every container; a call for it fails at once** (`--reserve-cards`,
+    `door`: EPERM). A reserved card is never handed out and comes last in every job's card order, but programs count
+    it: a job on all cards, one told to use "cards 4,5,6,7", `cuda:7` on an 8-card machine touch it. Parked, the call
+    would wait for ever with the job's other cards in its hands. Tell the tasks: use the cards from 0, at most as many as
+    can be given (docs/agents.md).
     What was tried and must not be tried again that way: answering the reserved card's entry in the view like the
     kernel answers for a card a container was not given (EPERM). Unit tests passed; on real cards every program in
     every container failed with "no ROCm-capable device is detected" (`s04_cards` part I of that version: 12 checks).
     The most likely reason, read from the runtime's source and not traced: it also asks the driver itself for the
     devices of the process (`AMDKFD_IOC_GET_PROCESS_APERTURES_NEW`) and gives up when that list has a card the
     topology files did not show; the kernel leaves a card out of that list only for a container whose device cgroup
-    does not allow the card's render node (that case works: `s04_cards` part H). So hiding would have to be done
-    there (start the container without that device, or deny it in the container's device cgroup), or the gate would
-    have to refuse a call for a reserved card at once instead of parking it. Neither is built.
+    does not allow the card's render node (that case works: `s04_cards` part H).
+
+16. **The first cards of a job come together or not at all** (`Policy.together`, `gathering`, `others_coming`). A job that
+    has a card and waits for others holds cards nobody is using. What must stay true around it: the others are waited
+    for a moment only (`GATHER_S` after the last one, `GATHER_MAX_S` after the first) because the number of processes on
+    their way is a guess; not at all when the job's cards are free and kept for it (`door`); and a free card such a job
+    waits for may be used by a later one that is done before the last of the others is free (`may_slip`) - or a job of
+    eight would empty the machine while it waits. A number the command says itself comes before everything that is
+    guessed (`said_cards`), unless the same command has taken another number twice running. But it is a hint, not a promise:
+    a client may be given `--tp 8` too, asks how many cards there are, and would wait for ever for the cards its own server
+    is on. So a program never seen is given a limit also then (`start_cap`), and a helper stays a helper (`ASKS_ONLY`).
+
+17. **Whatever is done to a running job can be undone.** Whether a job is idle or stuck is judged from outside
+    (`progress.py`) and will be wrong some day. So a job is only ever taken off its cards and put back (`gpupause`), never
+    ended - unless the machine's owner asked for it (`--stuck-end-s`). How taking off works: a helper attaches to the
+    process without stopping it (`PTRACE_SEIZE`; the driver wants to see a tracer), takes a copy of its `/dev/kfd`
+    descriptor (`pidfd_getfd`) and calls the driver's checkpoint entry (`AMDKFD_IOC_CRIU_OP`), which takes all queues of
+    that process off the hardware, waves saved, memory in place; the same entry puts them back. Needs root. All cards of
+    the process at once - that is why cards are judged one by one but a process is taken off all of them. A process that
+    somebody traces already cannot be taken off: then its processes are held with the freezer (`stop_there`, `hold`, `let_loose`). Whoever
+    was there first is never held for a guest: a debugger on somebody's test must not stop a server. Both ways keep the same kind
+    of books: per card why (`off`, `paused`), per process once (`off_pids`, `held`) - a process on two borrowed cards goes on when the last
+    of them is no reason any more. (The first version held "a job on a card": thawed for one card it computed on the other one
+    beside its owner.)
+    - *Nobody who is off may be forgotten.* Putting back can fail as well: somebody attaches a debugger to a job that is off
+      (it looks stuck, so people do), or the driver does not come back in time. Whoever could not be put back is `owed` it:
+      stays in `off.json`, is tried again every second and by the next daemon, and is not paused a second time meanwhile -
+      the driver counts, one release would not be enough. Of several to be taken off at once: all or none (`on_wake`, `unstick`).
+    - *The daemon ends between two rounds of its loop*, never in the middle of one (`stopping`): Ctrl-C reaches every process and
+      `up` sends SIGTERM on top. As an exception out of the signal handler the second signal cut the clean-up short.
+    - *Whoever came first goes first*, also among several guests of one card (`on_wake` compares `since`; the first version
+      took off whoever computed, and a guest that woke up drove the owner off its own card). While its card is lent an owner's
+      queues' write positions are looked at every 4 ms (`watch_owners`); the driver's own counters are only a second line (they
+      miss a short kernel). A guest that was interrupted goes on before anybody new is let on (`lendable`), when who interrupted
+      it is quiet, has gone - or has got stuck itself (`give_back`, `set_aside`): without the last one that card was lost.
+    - *Held is not off*: what a held process has launched goes on. Its other cards are not free before that is done (`not_here`).
+    - *A process is off all its cards or none*, but the books are kept card by card. One that is off because of one card cannot
+      use its others either (`elsewhere`): it takes nobody off there and keeps nobody from there (`away`, `hindered`), and what it
+      had under way there goes on with the rest (`put_back`). A further process of a job that is off waits at the door
+      (`halted`); one that is off already may come onto a further card and is off there as well (`admit`).
+    - *What stands still because of us is not stuck* in the sense of `--stuck-end-s` (`held_up`): off, held, at the door, waiting for memory.
+      It may be taken off its other cards for others - and goes on everywhere the moment what it waited for is there (`goes_on`).
+    - *A borrower must fit* (`need_of`, `room_for`): memory is not taken away from anybody, so what does not
+      fit would fail - or wait for as long as the owner lives. So the same command counts, not the last few of "pytest"
+      (`memory_names`), in whatever container it ran: many containers live for one command only (`anywhere`). Of a command never
+      seen before nobody knows. The first rule was that it does not borrow - next to a server that never ends it then waited for
+      ever, without a word, in every new container. So it may go where some GB are left (`NEW_NEEDS`), after it has waited a
+      minute at most for a card of its own where one is to be had (`rather_waits`; not any more once its cards are being fixed, `ranks`); what it asks for is written down when it asks,
+      not when it has got it (`let_on`), so that the next try goes to a card it fits on. And whoever waits can read for what
+      (`why`, `tell`: `viewfs.NOTE` in the container's view, `hotdesk status` on the host).
+    - *Some programs look how much memory is free and give up when it is not enough* - model servers above all. Beside an idle owner such a
+      newcomer would fail where it used to wait: the first version of "newcomers may borrow" did that to a second server that came
+      while the first was idle; somebody else's list of what they need HotDesk for showed it, no test had. The rule that holds for every
+      program: a newcomer that asks is told what it would find alone (`will_find`), goes on, and waits at the allocation that does not
+      fit. What a command line says about it (`jobs.memory_said`, `Daemon.says`, `asks_for`) only makes that nicer: it waits before its
+      start then and is not bound to a card. Do not add programs by their names.
+    - *Some memory stays for the owner* (`spare`, `kept_back`; `--owner-spare-pct`): the guests get what is left without the last
+      5 % of the card. Without that an owner that wants a few GB more waits for its guests to finish. Not a fixed 5 %, though: a
+      server that fills its cards to 93 % left nothing at all beside it, so never more than half of what the owner leaves. And nothing for
+      one whose card is lent by the older rule, after ten minutes: a server that takes 90 % waited for ever beside 11 GB that somebody had forgotten. And what the
+      owner has taken of it since its guests came is not kept a second time (`had`): a guest's next 2 MB waited until the owner had gone.
+    - One that does not fit beside an idle owner waits for that owner: it must keep nobody else from the card,
+      nor from any other (`Policy.fits`). Each step of a script is a command of its own (`jobs.memory_names`, `know`): the job's
+      first program says nothing about its next one, and the first 200 characters of what a session's shell runs are the same
+      for every ticket it starts. An allocation that does not fit after all is parked until it does (`memory_short`) - also while the
+      driver is still clearing the memory of one that has just left (`drain`): "alone on the card" is not "all memory is
+      there". Two that wait for each other: the last to come is let go (it fails or not as it would have done alone). Whoever waits for
+      memory cannot use the card (`short_there`): a stuck job that was taken off for a newcomer which then finds too little is put back - and
+      counts as wanted all the same, with `--stuck-end-s` (`s15_stuck` part F found that it did not).
+    - *Memory that somebody was just let go to take is not there any more* (`takes`, `under_way`, `free_now`): the driver books it a moment
+      later, and until then "how much is left?" is answered with the old number. Two that waited were let go for the same GB, and one failed.
+      A thread waits for each of these calls, so it has one of them under way at most: that is how long the books are kept. Use
+      `free_now`, not `available`, where something is decided. Whoever came to the card first gets memory first (`poll_short`).
+    - *They can wait for each other around several cards*, too (`without_hope`): A for what B has on one card, B for what A has on the
+      other. Nobody on either card sees that. The last to come is let go, but only when lending an idle card would long have solved it.
+    - *Stuck* is judged over all cards of a job together, and only while something of it is on a card: a server without
+      requests is idle, not stuck. The same number of busy compute units, no launch, no completion, no copy AND no card
+      memory traffic (traffic counts only while the job has something on the card: otherwise it is a borrower's, or the
+      driver clearing memory). One launch that computes for more than a minute in registers only cannot be told from that;
+      it loses time, nothing else - so a stuck job must get its cards back some time even where somebody always waits
+      (`STUCK_RETRY_S`, `due`) - all of them at once, and none may stay empty until the last one is free (`Policy.is_due`).
+    - *A kernel that stays on the card and waits for its host looks stuck as well.* It is off then and cannot see what its host
+      writes, so we look in its place: at the write positions of the job's queues, and at the host memory its kernels can read
+      (`progress.Shared`; where that is, the process says at the gate when it allocates or registers it). Something new there: it
+      gets its cards back at once (`look_for_work`, `unstick`). That is a guess again - hosts also keep clocks in such
+      memory - so it counts as stuck again after a few seconds without movement, and what it was put back for in vain it is put back
+      for later each time; a word that has changed three times running without anything coming of it is not looked at any more. "Something
+      came of it" is seen on the card or, when the work is too short for that, in the memory itself (`heard`, `what_came`). There the
+      question is always the same: answer or clock? What helped: an answer comes right after we have put the job back, because the
+      request had been waiting for it, and then nothing more; a host that waits for an answer writes once while the kernels are off, a
+      clock or a log goes on. What did not: "a word the host has never been seen to write" (many hosts clear the word for "done"
+      when they write a request). Each of these rules was wrong for some rhythm at first: judge a change with all rhythms at once, requests
+      from twice a second to every half minute and dead-locks whose host goes on writing (the last cases of `test_lend`'s resident part).
+      Only pages that are there are read (`read_places`: one that is not would be fetched, from a file on a server that is down for
+      ever), and never the place where the driver saves the waves of a queue it takes off (`leave_out`).
+      Before anybody is taken off as stuck there is one more look, a second apart (`not_fed`): a request may have come just now.
+    - One job computes on a card at a time also when three have their memory there and two of them wait for more
+      (`poll_short`: one interrupted guest at a time goes on). `test_lend_random` found that one within minutes, after every
+      scenario on real cards had passed: change nothing here without running it with other seeds and more hours. What it did
+      not find - two people who only read the code did - was a card that nobody could use any more and an owner driven off its
+      own card: a random test finds what its rules ask for. It asks for both now ("no card unused while somebody could use it";
+      one process on several cards; processes that come later; jobs that stay stuck for ever).
+    - A card that is lent goes on counting as idle when the borrower has left: the next one that comes need not wait another
+      `lend_after_s`. And a lent card that is too full for a job is not a free card for it (`ranks`): a job let go for it would
+      be bound to it for as long as the owner lives.
+18. **CPUs: only for a job that has computed for long already** (`calm`), and only containers that are not using a card
+    (`in_use`: a guest that waits for its turn is not; an owner that has nothing to do is, it must have its CPUs when something
+    comes). What an
+    8-card server loses next to compilers is memory bandwidth and cache, not cores: with separate cores but on both sockets
+    it was still 5 % slower next to 16 of them, on one socket 2 %, with the smallest resctrl share on top 0.4 %. The same
+    limits cost the compilers about half as much time again, which is why short tests do not trigger them.
+    - What counts is the time with kernels running, not the time a job has the card (loading would count): busy units whenever we look, or
+      a thousand launches since the last look. A job that hands its card one short kernel after the other has none there at most looks,
+      and is the one that needs its CPUs most: with the units alone `s16_quiet` found nobody confined for it.
+    - `cpuset.cpus` of a cgroup with processes in it cannot be emptied again once it has been set (ENOSPC): write back what
+      `cpuset.cpus.effective` said before (`Fence`). `cpus.json` is there for the next daemon.
+    - A list that is not the one we wrote is somebody else's (`docker update --cpuset-cpus` while the container is confined):
+      it is what the container has from then on. Kernels before 6.2 forget the CPUs a thread has chosen itself when those of its
+      container change: they are read before and set again afterwards (`bindings`; the unit test plays the old kernel).
+    - A container whose job is on a card must be known by its id before anybody is confined; if one is not, nobody is (`calm`).
+    - resctrl can be mounted once per machine: it is mounted in a mount namespace of our own, so that nothing stays behind.
+      Its bandwidth is in percent on Intel only. On AMD processors the numbers are amounts and the least is zero: "the
+      smallest share" there would have stopped the containers altogether (found by reading, not tried on one).
+
+19. **A program makes thousands of these calls while it loads, and waits for each of them.** A server on eight cards allocates some 5,000
+    times in each of its processes: whatever one call costs is multiplied by 40,000 (15 s more until it was up, of 120, with 0.3 ms per
+    call). Most of that is not work but falling asleep and being woken, twice per call. So keeper and daemon look again at once
+    for half a millisecond after a call (`keeper.SPIN_S`), and everything else in the daemon's loop waits for 3 ms at most (`ROUND_S`).
+    Do not put anything that reads files into the path of a call without looking at `tests/probes/calls.py` before and after.
 
 ## Bugs the tests found (and which test now guards each)
 
@@ -266,9 +414,19 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
 | in service: a 4-card job took two cards and waited 2 min 39 s at the gate for the other two, four other cards free | "as its program last time" was the launcher's last job anywhere: a 2-card job in another container, a second earlier | `tests/unit/test_start.py` (one program name, different work in different containers) |
 | in service, after the daemon was replaced: a server on its four cards waited 70 s for its own `rocminfo`; the helper was then known as "used 4 cards" | the new daemon had no card order of the running job and took the helper's runtime start for a new job; the job's cards were written down under whatever order it had at the end | `s12_start` part D (`RH`), `tests/unit/test_start.py` (a job that is on its cards already) |
 | ... and a one-card job waited 2 min 29 s for an empty card meanwhile | while a job holding cards waited for more, no job holding nothing was started - also on cards that job could never use | `tests/unit/test_policy.py` (a job that holds some of its cards and waits for the rest) |
-| (found by reading, the morning a machine with a reserved card went into service; no job had hit it yet) a job that touched its eighth card - an 8-card job, `HIP_VISIBLE_DEVICES=4,5,6,7`, `cuda:7` - waits for the reserved card for ever, keeping the cards it has | the reserved card is only never handed out; every container still sees it. Hiding it in the view (EPERM) was tried: every program then failed to find any card (15) | none yet: `s04_cards` part I checks that the card is never handed out; the tasks are told to use the cards from 0 |
+| (found by reading, the morning a machine with a reserved card went into service; no job had hit it yet) a job that touched its eighth card - an 8-card job, `HIP_VISIBLE_DEVICES=4,5,6,7`, `cuda:7` - waits for the reserved card for ever, keeping the cards it has | the reserved card is only never handed out; every container still sees it. Hiding it in the view (EPERM) was tried: every program then failed to find any card (15) | since then the call for it fails at once: `s04_cards` part I, `tests/unit/test_start.py` |
 | in service: a CI command held three cards for ten minutes waiting for a fourth, twice; a test runner did the same with the card order of its first test | the job's card order lived as long as any of its processes that had started a GPU runtime - the runner itself - so every later test went back to the cards of the first one and never waited at its start | `s12_start` part G, `tests/unit/test_start.py` (a command that works in pieces) |
 | in service: one of four processes of a job that had waited at its start went for a reserved card; the job sat on its other three cards | its container had been stopped and started again after its view was laid: same id, new mount namespace, no view. The daemon took the view for still there, and the first process that found it missing was let on to read the real card list - its card 3 the machine's card 3 - while the other three were held until the view was back | `tests/unit/test_view_restart.py`, `s14_restart` |
+| in service: 157 of 6,489 multi-card jobs sat on some of their cards for more than 5 s waiting for the rest, 162 minutes in all | each process was let on as soon as its own card was free | `tests/unit/test_policy.py` (first cards together or none), `s15_stuck` part D, `tools/replay_log.py` |
+| a job that had borrowed a card and asked for more memory failed although its call had been parked until the owner was gone | "alone on the card" was taken for "all memory is there": the driver was still clearing the owner's 100 GB | `s17_lend` part E, `tests/unit/test_lend.py` |
+| (found by reading, before it went into service) a job that was off its card stayed off for good after somebody had attached a debugger to it | putting back failed (EPERM), that was logged and forgotten | `test_gpupause`, `test_lend`, `s15_stuck` part G |
+| (the same) an owner took its card back from a guest and then got stuck itself: nobody could use that card any more | "an interrupted guest goes first" kept everybody else away, and the guest waited for the owner to be quiet | `test_lend`, `test_lend_random` (no card unused), `s17_lend` part G |
+| (the same) a guest that had been idle and launched something drove the owner off its own card; a further process of a guest that was off was let onto it | who came first was not looked at; "it is on that card already" | `test_lend`, `test_lend_random`, `s17_lend` parts H and I |
+| (the same) nothing limited to "the smallest share" may be limited to nothing: on AMD processors the least memory bandwidth is 0 | the numbers mean something else there than on Intel ones | `test_quiet` |
+| a borrower that was held because somebody traced it stayed held for good (three ways: the allocation it waited for was let go and it was made the active one, frozen; who interrupted it got stuck itself; a later guest took its turn) | "held" was not looked at everywhere "off" was | `test_lend_random` (found all three within minutes when held guests became common), `Daemon.mend` |
+| (found by reading) two allocations that had waited were let go for the same free memory; two jobs waited for each other's memory on two cards for ever; a server that wanted 90 % waited for ever beside a forgotten job with 11 GB | the driver books memory a moment after the call goes on; "everybody waits" was looked at card by card; 5 % were kept for the forgotten one as well | `test_lend`, `test_lend_random` (what is let go because it fits must fit) |
+| five timing checks of `s08_timing` failed on a machine with two CPU sockets (4.5 - 6 % beside the runs alone) | the program ran on the socket its card is not on: 4 % longer per step, with HotDesk or without; of two programs started together the kernel puts more there | `s08_timing` keeps its containers to the card's socket; `tests/probes/timing_ab.py` measures it |
+| "the next job waits for its card 10 s after the container was removed" (`s07_faults` part D) | not HotDesk: with Docker's default AppArmor profile `docker rm -f` needs 10 s to end the processes | the check counts from the end of the card's process |
 | the viewer's memory grew by about 8 MB an hour | names from the driver's process list were never dropped: the kernel keeps them cached and does not ask us to forget them | `tests/unit/test_viewfs.py` (`purge_gone`), `s09_soak` footprint; `HOTDESK_TRACEMALLOC=1` + the viewer's `sizes` command show where memory goes |
 
 ## Pitfalls when testing
@@ -281,15 +439,14 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
 - `rocprofv3` 1.1.0 hangs in its own clean-up when the working directory is `/`; give it one
   (`docker exec -w /tmp`). Unrelated to HotDesk.
 - Per-step timings compare against `calib.json` of the same machine; do not carry it across machines.
-- Machines differ in how much the same program varies from run to run (within 1.5 % on the MI308X
-  machine, up to 3.2 % on the MI300X one). A check of the form "as fast as alone" must compare with
-  several runs alone (`s08_timing` does five, in turns with the others), not with one run and a fixed percentage.
 - On a machine with two CPU sockets a program that hands its card many short launches takes several percent longer per step
   when the kernel runs it on the socket its card is not on. Compare times only between containers that keep to one socket
-  (`Bench.beside`), in turns, not one block after the other. `tests/probes/timing_ab.py` tells such a machine from a real
-  slow-down: the same program with and without HotDesk in random order.
+  (`Bench.beside`), in turns, not one block after the other.
 - `docker rm -f` / `docker stop` of a container with Docker's default AppArmor profile can take 10 s: its processes, and the
-  job on the card, live that long. Count from the end of the process, not from the command (`s07_faults` part D).
+  job on the card, live that long. Count from the end of the process, not from the command.
+- Machines differ in how much the same program varies from run to run (within 1.5 % on the MI308X
+  machine, up to 3.2 % on the MI300X one). A check of the form "as fast as alone" must compare with
+  several runs alone (`s08_timing` does three), not with one run and a fixed percentage.
 - The processes of one command start and end a moment apart, and each card goes to the next job
   as soon as that card is free. Check queueing card by card, not "command after command".
 - A job that starts its runtime in a burst of others needs up to half a second to read the card

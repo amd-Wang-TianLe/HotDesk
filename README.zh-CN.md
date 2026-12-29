@@ -148,7 +148,7 @@ docker stop -t 30 hotdesk && docker rm hotdesk    # 方式一（用 stop，不�
 1. **归 HotDesk 管的容器在运行期间离不开它。** HotDesk 整个停掉时，这些容器里正在算的任务会在下一次申请显存时出错，`docker exec` 进这些容器也会被拒绝；把 HotDesk 再起来就恢复。它的三个进程里任何一个单独挂掉都不出事。
 2. **任务里的“第 0 张卡”不一定是物理第 0 张。** 每个任务看到的卡是“空卡排前面”的；`rocm-smi` 显示的仍是物理编号。
 3. **查卡看到的是自己的。** `rocm-smi`、`amd-smi` 里，自己的任务照实显示；别的 agent、别的容器在用的卡显示成空闲。
-4. **占着卡不动的任务会把卡借出去。** 占着卡但 10 分钟没动静、显存占得很少的任务，卡会借给在等的任务；它醒来时如果卡还在被用，会被按住到对方跑完再继续，不会被杀。
+4. **占着卡却没在用的，卡会借出去。** 一张卡上 30 秒没有动静，放得进剩余显存的任务就可以先用。主人优先：它一开始算，借卡的活就从卡上拿下来，之后再接着跑。卡死在卡上、又有人在等的任务也这样处理。不会杀任何任务。长时间的运行、旁边有人干活时的计时，见 [docs/zh-CN/long-services.md](docs/zh-CN/long-services.md)。
 5. **自己写的 workflow 要登记一下名字**，否则它并行发的几条命令会被当成一个任务、同时上一张卡（`hotdesk status` 会提示）：`sudo bin/hotdesk up -- --harness 'my_workflow\.py$'`。
 6. **Python 程序在等卡时按 Ctrl-C，要到轮到它那一刻才退出**；`kill`、`timeout` 立刻生效。
 
@@ -157,7 +157,8 @@ docker stop -t 30 hotdesk && docker rm hotdesk    # 方式一（用 stop，不�
 | 想知道 | 看这里 |
 |---|---|
 | 它是怎么做到的（三个进程、门设在哪、那层只读视图） | [docs/zh-CN/how-it-works.md](docs/zh-CN/how-it-works.md) |
-| 规则细节：什么算一个任务、怎么分卡、查卡看到什么、借卡 | [docs/zh-CN/rules.md](docs/zh-CN/rules.md) |
+| 规则细节：什么算一个任务、怎么分卡、查卡看到什么、借卡、卡死的任务 | [docs/zh-CN/rules.md](docs/zh-CN/rules.md) |
+| 长时间跑的服务、回放和基准测试：怎么和别人共用一台机器，计时干不干净 | [docs/zh-CN/long-services.md](docs/zh-CN/long-services.md) |
 | 运行、停止、升级、systemd、某个进程挂了会怎样 | [docs/zh-CN/operations.md](docs/zh-CN/operations.md) |
 | 把任务放到 HotDesk 下面：起容器、要告诉 agent 的话、怎么写只占一小会儿卡的测试 | [docs/zh-CN/agents.md](docs/zh-CN/agents.md) |
 | 可以调的参数 | [docs/zh-CN/configuration.md](docs/zh-CN/configuration.md) |

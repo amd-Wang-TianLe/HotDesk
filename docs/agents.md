@@ -40,8 +40,15 @@ not coordinate with anybody:
   server you no longer need, an interactive shell, a sleep). Stop servers as soon as the
   measurement is done.
 - Give every GPU command a time limit (`timeout 600 python3 test.py`, or the test's own limit).
-  A program that hangs on a card - a kernel that waits for something that never comes - keeps
-  its cards until it is killed, and everybody queued behind it waits that long.
+  A program that hangs on a card - a kernel that waits for something that never comes - is moved
+  aside after a minute when somebody else needs its cards, but nobody ends it for you.
+- A command may use a card that a server left idle and be paused for a while when the server gets
+  work again. That is normal too: nothing is lost, it only takes longer.
+- When a GPU command does not come back and you wonder why, read
+  `cat /sys/class/kfd/kfd/proc/hotdesk`: it says what the commands of your container wait for
+  (for cards and since when, or for card memory). If it waits for memory next to a server that
+  never ends, end the command and start it again: it then gets a card it fits on. A model server for a
+  small test does not need a whole card: `--gpu-memory-utilization 0.2` lets it run beside others.
 - Queries (rocm-smi, amd-smi, torch.cuda.mem_get_info, ...) show your own use only. A card that
   looks idle may be busy with somebody else's job; do not conclude anything from it.
 - Do not use `docker run --privileged`, and do not stop or signal processes that are not yours.
@@ -106,36 +113,36 @@ Reordered, the same tests keep their cards for a fraction of the time (numbers i
    the kernel can then see that its change made the test compile on the card again.
 
 The same goes for servers: a model server takes its cards when it loads the weights and has
-them until it exits, however idle it is. Start it when the measurement is ready to run, stop it
-when the measurement is done.
+them until it exits. While it has no work its cards are lent to jobs that fit beside its weights
+([Long-running services](long-services.md)), but a job that needs a whole card waits. Start it when
+the measurement is ready to run, stop it when the measurement is done.
 
 ## Jobs that keep cards for a long time
 
 A job that needs several cards for ten or twenty minutes (a model server under a replay) is
-served like any other: it takes free cards, waits for the rest, and keeps them until it exits.
-What follows from that:
+served like any other: it waits until as many cards are free as it needs, holding none, and keeps
+them until it exits. It declares nothing for that; what HotDesk does around such a job is described
+in [Long-running services](long-services.md). What follows from it:
 
 - Only as many such jobs run at once as fit on the cards (two 4-card servers on 8 cards). A
   third waits for as long as one of them runs. Whatever starts the server must not give up
   after a few minutes.
-- While a job waits for its last cards it keeps the ones it has, and jobs that hold nothing are
-  not let on. Machines with jobs of one size share well; mixing single-card jobs with jobs that
-  need all cards costs both sides (see [Running, stopping and upgrading](operations.md), "How
-  many agents fit on one machine").
+- Machines with jobs of one size share well; mixing single-card jobs with jobs that need all cards
+  costs both sides (see [Running, stopping and upgrading](operations.md), "How many agents fit on
+  one machine").
 - What is shared is the time in which an agent thinks, edits and compiles. If the agents'
   servers are up most of the time, there is little to share and each agent mostly waits for the
   other.
 - Cards are exclusive, CPUs and memory bandwidth are not. Timing of a kernel on the card was
-  the same alone and shared in every test here; latency of a whole server also depends on the
-  host, which other agents load when they compile. Take numbers that must be exact on a machine
-  that is not shared at that moment.
-- A card of a job that has done nothing for 10 minutes is lent only if the job holds less than
-  10 % of the card's memory. An idle server holds much more and is never lent.
-- HotDesk cannot tell a job that computes from a job that spins. In one run with three real
-  agents whose tests need all 8 cards, one agent's edited kernel dead-locked on the cards for
-  six minutes before its command was killed; the two others waited for exactly that long. The
-  test's own time limit was 90 minutes. On a shared machine every GPU command needs a limit
-  that fits its normal length.
+  the same alone and shared in every test here. The latency of a whole server also depends on the
+  host: while it computes HotDesk keeps the containers that compile to some of the CPUs, but not
+  what runs outside its containers. `hotdesk quiet` tells afterwards who used the CPUs meanwhile.
+- A dead-lock is recognised only when nothing at all moves any more. In one run with three real
+  agents whose tests need all 8 cards (before HotDesk could tell), one agent's edited kernel
+  dead-locked on the cards for six minutes before its command was killed; the two others waited for
+  exactly that long. The test's own time limit was 90 minutes. A program that goes round in circles
+  on the card still looks like one that computes: every GPU command needs a limit that fits its
+  normal length.
 
 ## A block of runs that must stay on the same cards
 
@@ -175,9 +182,12 @@ docker exec my-agent timeout -k 20 900 bash -c '
   third - or more than 64 MB of card memory (`--vram-budget-mb`), which is cheaper:
   `torch.empty(18 << 20, dtype=torch.float32, device=...)` is 72 MB and no queue. A process that
   only initialises the GPU runtime, or allocates less than that, does not hold the card.
-- Give the block a time limit, and do not let it sit for 10 minutes without a run: a card of a
-  job that does nothing for that long, holds little memory and is wanted by somebody else is
-  lent.
+- Give the block a time limit. Between two cases its cards may be lent when nothing has moved on
+  them for 30 seconds and somebody waits; the next case goes first as soon as it launches
+  something, so its timing is that of a card of its own. Only an allocation that needs memory the
+  borrower has waits until the borrower is done. HotDesk remembers how much memory the command
+  used last time and leaves that much alone; where a block must not depend on it,
+  `--lend-after-s 0` switches this kind of loan off for the machine.
 - This keeps the cards. CPUs and memory bandwidth are still shared (see above).
 
 Measured on an 8 x MI300X machine with one sleeper and three cases one after another in one

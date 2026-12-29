@@ -9,6 +9,8 @@ programs run in both; everything a program could notice is compared:
   3  the mount table (the one visible difference: the read-only view under /sys)
   4  a debugger-style tool (strace) still works on a managed job
   5  a program's own timers and signals while it waits at the door
+  6  a program whose card was lent out while it did nothing, and one that borrowed it and was taken off it for a while:
+     compared like in 1 with the same programs that had a card to themselves
 """
 import glob
 import json
@@ -38,6 +40,28 @@ def inspect(c, label):
         return json.loads(r.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
         return {"error": r.stdout[-200:] + r.stderr[-200:]}
+
+
+def compare(part, name, jp, ip, jg, ig):
+    """Everything a program could notice: the unmanaged run (jp, what it looked like ip) against the managed one."""
+    mp, mg = {norm_path(x) for x in ip["maps"]}, {norm_path(x) for x in ig["maps"]}
+    b.check(f"{part}. {name}：进程加载的库和文件完全一样（没有多加载任何东西）", mp == mg and not ip["preload"] and not ig["preload"],
+            f"{len(mg)} 个文件" + (f"；只在归门卫管的里有 {sorted(mg - mp)[:4]}；只在不归的里有 {sorted(mp - mg)[:4]}" if mp != mg else ""))
+    de = {k for k in set(ip["env"]) | set(ig["env"]) if ip["env"].get(k) != ig["env"].get(k)}
+    b.check(f"{part}. {name}：环境变量完全一样", not de, f"{len(ig['env'])} 个" + (f"；不同的 {sorted(de)}" if de else ""))
+    b.check(f"{part}. {name}：打开的文件和设备一样多，线程数一样", ip["fds"] == ig["fds"] and ip["status"].get("Threads") == ig["status"].get("Threads"),
+            f"描述符 {sum(ig['fds'].values())} 个，线程 {ig['status'].get('Threads')} 个"
+            + (f"；差别 {sorted(set(ip['fds'].items()) ^ set(ig['fds'].items()))[:6]}，线程 {ip['status'].get('Threads')} / {ig['status'].get('Threads')}"
+               if ip["fds"] != ig["fds"] or ip["status"].get("Threads") != ig["status"].get("Threads") else ""))
+    b.check(f"{part}. {name}：容器里的进程一样多、一样的命令（没有多出进程），cgroup、用户、权限一样",
+            ip["procs"] == ig["procs"] and ip["cgroup"] == ig["cgroup"]
+            and all(ip["status"].get(k) == ig["status"].get(k) for k in ("Uid", "Gid", "CapEff", "CapBnd", "NoNewPrivs")),
+            f"{len(ig['procs'])} 个进程" + (f"；差别 {sorted(set(ip['procs']) ^ set(ig['procs']))[:4]}" if ip["procs"] != ig["procs"] else ""))
+    static = ("kind", "n", "iters", "name", "checksum", "cards_seen", "host", "device")
+    b.check(f"{part}. {name}：程序的输出一样（结果行逐字相同，错误输出相同，输出的字段相同）",
+            jp.checksum == jg.checksum and jp.err == jg.err and set(jp.result) == set(jg.result)
+            and all(jp.result.get(k) == jg.result.get(k) for k in static) and jp.checksum == b.reference(jp.n, jp.iters),
+            f"结果 {jg.checksum}；错误输出 {len(jg.err)} 字节" + ("" if jp.err == jg.err else f"；不同：{jp.err[-80:]!r} / {jg.err[-80:]!r}"))
 
 
 def settled(label, timeout=60.0):
@@ -73,24 +97,7 @@ for kind in KINDS:
     b.check(f"1. {name}：两个容器里都跑完了，过程中都取到了进程的情况", okrun, f"{ip.get('error', '')} {ig.get('error', '')}".strip())
     if not okrun:
         continue
-    mp, mg = {norm_path(x) for x in ip["maps"]}, {norm_path(x) for x in ig["maps"]}
-    b.check(f"1. {name}：进程加载的库和文件完全一样（没有多加载任何东西）", mp == mg and not ip["preload"] and not ig["preload"],
-            f"{len(mg)} 个文件" + (f"；只在归门卫管的里有 {sorted(mg - mp)[:4]}；只在不归的里有 {sorted(mp - mg)[:4]}" if mp != mg else ""))
-    de = {k for k in set(ip["env"]) | set(ig["env"]) if ip["env"].get(k) != ig["env"].get(k)}
-    b.check(f"1. {name}：环境变量完全一样", not de, f"{len(ig['env'])} 个" + (f"；不同的 {sorted(de)}" if de else ""))
-    b.check(f"1. {name}：打开的文件和设备一样多，线程数一样", ip["fds"] == ig["fds"] and ip["status"].get("Threads") == ig["status"].get("Threads"),
-            f"描述符 {sum(ig['fds'].values())} 个，线程 {ig['status'].get('Threads')} 个"
-            + (f"；差别 {sorted(set(ip['fds'].items()) ^ set(ig['fds'].items()))[:6]}，线程 {ip['status'].get('Threads')} / {ig['status'].get('Threads')}"
-               if ip["fds"] != ig["fds"] or ip["status"].get("Threads") != ig["status"].get("Threads") else ""))
-    b.check(f"1. {name}：容器里的进程一样多、一样的命令（没有多出进程），cgroup、用户、权限一样",
-            ip["procs"] == ig["procs"] and ip["cgroup"] == ig["cgroup"]
-            and all(ip["status"].get(k) == ig["status"].get(k) for k in ("Uid", "Gid", "CapEff", "CapBnd", "NoNewPrivs")),
-            f"{len(ig['procs'])} 个进程" + (f"；差别 {sorted(set(ip['procs']) ^ set(ig['procs']))[:4]}" if ip["procs"] != ig["procs"] else ""))
-    static = ("kind", "n", "iters", "name", "checksum", "cards_seen", "host", "device")
-    b.check(f"1. {name}：程序的输出一样（结果行逐字相同，错误输出相同，输出的字段相同）",
-            jp.checksum == jg.checksum and jp.err == jg.err and set(jp.result) == set(jg.result)
-            and all(jp.result.get(k) == jg.result.get(k) for k in static) and jp.checksum == b.reference(jp.n, jp.iters),
-            f"结果 {jg.checksum}；错误输出 {len(jg.err)} 字节" + ("" if jp.err == jg.err else f"；不同：{jp.err[-80:]!r} / {jg.err[-80:]!r}"))
+    compare(1, name, jp, ip, jg, ig)
 ip, ig = seen[("py", zp)][1], seen[("py", zg)][1]
 if "error" not in ip and "error" not in ig:
     rows += [["进程加载的库和文件（Python 任务）", f"{len(ip['maps'])} 个", f"{len(ig['maps'])} 个", "一样"],
@@ -193,8 +200,45 @@ b.check("5. 等卡时收到 Ctrl-C 的 Python 程序：不会卡死，最晚在�
         f"发信号后 {d3:.2f} 秒退出（前一个任务算完后 {k3_after:.2f} 秒）")
 b.notes["signals"] = {"t1_wait_s": fu, "t1_ticks": (T1.result or {}).get("ticks"), "sigint_cpp_s": round(d1, 2), "sigterm_py_s": round(d2, 2),
                       "sigint_py_s": round(d3, 2), "sigint_py_after_turn_s": round(k3_after, 2)}
+
+# ---- 6. a lent card, seen from both sides ------------------------------------------------------------------------------
+b.gate_start("--no-spread", "--lend-after-s", "3", "--calm-after-s", "1", keep_events=True)
+zh = b.container("zh", hostname="z")
+its, long_ = b.iters_for("py", 5.0), b.iters_for("hip", 14.0)
+
+
+def owner_job(c):
+    return b.add("N_owner", "owner", c, iters=its * 2, argv=["python3", "/hd/tests/progs/py_owner.py", "--label", "N_owner", "--device", "0", "--mem-gb", "20",
+                                                          "--rounds", "2", "--iters", str(its), "--gap", "13"])
+
+
+b.teach(("hip", zh), jobs=[b.add(f"o{n}", "owner", zg, iters=100, argv=["python3", "/hd/tests/progs/py_owner.py", "--label", f"o{n}", "--device", str(n), "--mem-gb", "20",
+                                                                     "--rounds", "1", "--iters", "100"]) for n in range(5)])
+OP, BP = owner_job(zp), b.add("N_guest", "hip", zp, iters=long_, device=0)
+h = b.start([OP])
+time.sleep(14.0)
+iop = inspect(zp, "N_owner")                                                # (it has nothing on the card at this moment)
+b.wait(h, 60)
+h = b.start([BP])
+time.sleep(4.0)
+ibp = inspect(zp, "N_guest")
+b.wait(h, 60)
+OG, BG = owner_job(zg), b.add("N_guest", "hip", zh, iters=long_, device=0, at=5.0)
+t0 = time.time()
+h = b.start([OG, BG])
+now = lambda kind: [e for e in b.events_list() if e["ev"] == kind and e["t"] > t0]
+b.wait_for(lambda: bool(now("borrow")), 40, 0.2)
+iog = inspect(zg, "N_owner")
+b.wait_for(lambda: bool(now("off")), 40, 0.1)
+ibg = inspect(zh, "N_guest")
+still_off = not now("back")
+b.wait(h, 90)
+b.check("6. 卡借出去过；借卡的被从卡上拿下来过，正是在那期间看的它", len(now("lend")) >= 1 and len(now("off")) >= 1 and still_off and "error" not in iog and "error" not in ibg,
+        f"借出 {len(now('lend'))} 次，拿下来 {len(now('off'))} 次，停了 {[e['off_s'] for e in now('back')]} 秒")
+compare(6, "把卡借出去的任务", OP, iop, OG, iog)
+compare(6, "借卡、中途被拿下来过的任务", BP, ibp, BG, ibg)
 ev = b.events_list()
-errs = [e for e in ev if e["ev"] in ("error", "view_failed")]
+errs = [e for e in ev if e["ev"] in ("error", "view_failed", "off_failed")]
 b.check("整个过程门卫没有报过内部错误", not errs, str(errs[:2]) if errs else "")
 b.notes["rows"] = rows
 b.cleanup()

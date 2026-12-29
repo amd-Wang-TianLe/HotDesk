@@ -3,8 +3,11 @@
 [← back to the README](../README.md)
 
 `tests/unit/`: unit tests. Without a GPU: job recognition, card policy, idle looks, the view's
-bookkeeping, self-check; `test_pause` (holding) needs root; `test_view_detach` (what happens to
-the views when the viewer dies or is ended) needs root and an AMD GPU.
+bookkeeping, self-check, CPUs; lending and stuck jobs on a made-up machine, one case after another
+(`test_lend`) and at random for made-up hours, with jobs killed, the daemon replaced and debuggers attached
+at any moment (`test_lend_random`: never two jobs on one card, nobody left off a card, no card unused for
+minutes while somebody could use it). `test_pause` (holding) needs root; `test_view_detach` (what happens to the views
+when the viewer dies or is ended) and `test_gpupause` (taking work off a card) need root and an AMD GPU.
 
 `tests/gpu/`: scenarios on real cards. Five test programs do the same work (a fixed integer
 recurrence whose checksum has a closed form); every scenario compares with a run that had the
@@ -18,7 +21,7 @@ containers and remove them afterwards):
 export HD=$PWD RUN=<a writable directory> HD_PREFIX=<prefix for test container names>
 docker run --rm --device /dev/kfd --device /dev/dri -v $HD:/hd:ro -v $RUN:/out <an image with ROCm and PyTorch> bash /hd/tests/progs/build.sh /out/build
 mkdir -p $RUN/prebuilt && cp $RUN/build/{co_loader,lcg_prebuilt.co,rawdoor} $RUN/prebuilt/
-bash tests/gpu/run_all.sh                  # all scenarios, about 50 minutes; logs in $RUN/<scenario>.log
+bash tests/gpu/run_all.sh                  # all scenarios, about 90 minutes; logs in $RUN/<scenario>.log
 bash tests/gpu/run_all.sh s04_cards        # one
 SOAK_S=10800 python3 tests/gpu/s09_soak.py # the long mixed run (default 600 s)
 ```
@@ -30,7 +33,7 @@ container; `sudo` inside it is a stand-in that simply runs the command:
 ```bash
 bash tests/gpu/in_container.sh start       # the bench container, ${HD_PREFIX}bench
 bash tests/gpu/in_container.sh build       # the test programs
-bash tests/gpu/in_container.sh unit        # the unit tests, the two that need root included
+bash tests/gpu/in_container.sh unit        # the unit tests, the three that need root included
 bash tests/gpu/in_container.sh run         # all scenarios, in the background; follow $RUN/batch.log
 bash tests/gpu/in_container.sh stop        # remove everything again, /run/hotdesk included
 ```
@@ -56,6 +59,12 @@ leave nothing behind.
 | s10 zero intrusion, item by item | 46 | pass | pass ¹ |
 | s11 deployed as the README says: as one container, on the host (`bin/hotdesk up`), with the systemd example; each of the three processes killed; the upgrade steps; stopped and started with containers running | 48 | pass | pass |
 | s12 not enough free cards: a job waits at its runtime start without a card and takes the cards that become free first; who waits and who does not; timers, signals and a daemon restart while waiting; borrowing an idle card; a script that asks a helper about the cards before it uses one | 73 | ⁴ | ⁴ |
+| s13 a queue ticket (`tools/ticket`), a block of runs that keeps its cards; the daemon replaced while a ticket has them | 34 | - | ⁶ |
+| s14 a container that is stopped and started again keeps its view | 13 | - | ⁶ |
+| s15 stuck jobs: left alone while nobody waits, taken off their cards within milliseconds when somebody does, put back; a launch that computes for long; a dead-lock across eight cards; the daemon killed meanwhile; no room beside the stuck job; `--stuck-end-s`; a debugger on a job that is off; HotDesk stopped meanwhile; a kernel that stays on its card and gets work from its host now and then | 49 | - | ⁶ |
+| s16 somebody compiles next door: step time with and without the rule for the CPUs; who used them is written down; the container of a borrower that waits for its turn | 15 | - | ⁶ |
+| s17 a server that sits on its memory: lends its cards while it has nothing to do and goes first when it has; who borrows and who does not; a command never seen before; memory that does not fit, and what its container can read about that; a few GB more for the owner; owner or borrower killed; an owner that gets stuck itself; three jobs on one card; a further process of a borrower that is off; what `hotdesk cards` says about all this | 45 | - | ⁶ |
+| s18 everything next to an 8-card server at once: one-card jobs, compilers, a stuck job | 130 | - | ⁶ |
 
 The last check of every scenario is "the three HotDesk processes reported no ignored exception
 and no stall of their own" (see `hotdesk/selfcheck.py`).
@@ -72,6 +81,12 @@ part: one card reserved), see below.
 
 ⁵ 78 since 2026-12-29: the run alone is done five times instead of three, in turns with the others, and
 all of them on the CPUs and the memory of the card's own socket; see "Two CPU sockets" below.
+
+⁶ New since 2026-12-22 (s13, s14) and 2026-12-29 (s15 to s18); they ran on the MI300X machine with two CPU
+sockets, see "Next to a long-running service" below. On the same day s06 changed (the owner of a lent card
+goes first now), s09 got stuck jobs and restarts while cards are lent, s10 and s11 a part each about them.
+This version passed all 972 checks of the 20 scenarios there. Three of them (s07, s09, s16) had started something too early or did not know
+the words of an error; they were corrected and run again with the same HotDesk.
 
 Totals on these two machines (the version of 2026-12-18): 526 checks on MI308X, 525 on MI300X,
 nothing failed; the version of 2026-12-20: 613 checks on a further MI300X machine, the one of
@@ -249,6 +264,52 @@ times and ended normally 7 times, and none of the three processes reported a pro
 The same run on MI300X (current version): 12,384 commands, all correct, 541,000 referee samples;
 the daemon restarted 23 times, the keeper killed 14 times, the viewer killed 8 times and ended
 normally 7 times, nothing reported.
+
+**Next to a long-running service (2026-12-29).** What [Long-running services](long-services.md) describes was
+tried by hand first, on an MI300X machine with two CPU sockets (Linux 6.8, driver 7.2), with the test
+programs and with a real model server (vLLM on eight cards, 5.5 ms per step).
+
+*Taking work off a card from outside.* The test programs' results stayed the same to the last bit, also after
+200 times in a row:
+
+| | off after | back after | meanwhile |
+|---|---|---|---|
+| a program on one card | 6 ms | 4 ms | another program on the same card as fast as alone (0.072 ms per step, alone 0.071) |
+| eight processes that communicate | 22 ms | 30 ms | |
+| the model server, in the middle of an answer | 70 ms | 58 ms | 40 times in a row: 5.6 - 5.7 ms per step before and after |
+
+*Stuck, or computing for long?* What is seen from outside, once a second:
+
+| | busy compute units | card memory traffic | power of the card |
+|---|---|---|---|
+| a kernel that waits for a flag | 152, always the same | 0 % | 350 W |
+| eight processes, one has dropped out | 7 on each of the seven others, always the same | 0 % | 260 - 277 W |
+| one launch that computes for 16 s | always the same | 25 % | 750 W |
+| ordinary work | anything from 0 to 281 | 16 - 18 % | |
+| a kernel that stays on its card and waits for its host | always the same | 0 % | |
+| a model server without requests | 0 | 0 % | |
+
+*Compilers next to the model server.* How much longer its step takes:
+
+| the others compile on | 16 CPUs | 32 | 64 | 128 |
+|---|---|---|---|---|
+| any CPUs | +5 % | +9 % | +15 % | +159 % |
+| CPUs the server does not use, both sockets | +5 % | +5 % | +17 to +48 % | +41 to +57 % |
+| CPUs of one socket | +2.3 % | +2.7 % | | |
+| CPUs of one socket, smallest share of cache and memory bandwidth | +0.4 % | +1.1 % | +6.2 % | |
+
+A lower CPU priority (`cpu.idle`) made no difference at all: what is short is not CPU time.
+
+*In the scenarios.* s16: a program that hands its card new work all the time took 13 % longer per step while
+four containers compiled, and 0.7 % longer with the rule for the CPUs. s18: a small server on eight cards
+computed 12 times for 3 seconds with 14 seconds of nothing in between; while 115 one-card jobs used its
+cards in the pauses, four containers compiled and one job was stuck, its step took 0.5 % longer than when
+it was alone, and the first step after each pause at most 13 ms. The one-card jobs waited 1.4 seconds from
+their launch to their first step (half of them), 13 seconds at most.
+
+*Cards together or not at all.* Two days of real use (9,981 jobs, 5,353 of them on several cards), replayed
+eight times with the pauses changed a little: before, 32 to 55 jobs sat on some of their cards for more than
+5 seconds waiting for the rest, 62 to 157 minutes in all; now none does, and all jobs together wait 5 % less.
 
 **Two CPU sockets (2026-12-29).** On an MI300X machine with two sockets (Linux 6.8) five of the 68
 checks of s08 failed: jobs that had queued were 4.5 to 6 % beside the runs alone, some slower,
