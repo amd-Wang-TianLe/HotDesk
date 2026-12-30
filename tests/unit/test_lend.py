@@ -53,9 +53,18 @@ check("while the server works the borrower stays off", v.off == {2})
 v.p[(1, 100)][4] = v.p[(1, 100)][3]                        # everything it launched is done
 go(d, 32)
 check("the server is quiet for 30 s: the borrower goes on", v.off == set() and on(d, 100) == {"server": LENT, "small": ACTIVE}, str(on(d, 100)))
+v.p[(1, 100)][1] += 700
 v.p[(1, 100)][0] = 10
+v.p[(1, 100)][4] -= 1
+go(d, 1.2)
+check("the driver's counters of the server move, but it has launched nothing: they are written down late, when somebody else's queue comes", v.off == set() and on(d, 100) == {"server": LENT, "small": ACTIVE}, str(on(d, 100)))
+v.p[(1, 100)][4] += 1
+v.known = False
+d.sees.clear()
 go(d, 0.2)
-check("... and is off again when the server's units show up (no queue position known)", v.off == {2})
+check("... it is off again when the server's units show up and we do not know where all of its queues are", v.off == {2})
+v.known = True
+d.sees.clear()
 d.policy.leave(S, 1, None, clock[0])
 del v.p[(1, 100)]
 go(d, 0.2)
@@ -983,6 +992,26 @@ check("two threads of one job ask at the same time: what the first one gets is n
 go(d, 1.5)
 check("... and if the first one did not get it after all (nothing was booked in a second), it is", continued == [700, 710, 711], str(continued))
 
+for again in (False, True):                                 # one that was let go later has its memory sooner: it is not there for a third one
+    d, v = machine(1)
+    continued.clear()
+    for i, name in enumerate(("a", "b", "c")):
+        ask(d, job(d, name, GB), 1 + i, 100)
+        v.set(1 + i, 100, mem=GB)
+        go(d, 31)
+    d.let_on(3, 801, 1, 1, 100, 109 * GB)                   # (takes a while)
+    d.let_on(3, 802, 2, 2, 100, 59 * GB)
+    v.p[(2, 100)][2] += 59 * GB
+    if again:
+        d.let_on(3, 803, 2, 2, 100, 2 * GB)                 # (the same thread takes some more, before anybody else asks)
+        v.p[(2, 100)][2] += 2 * GB
+    d.let_on(3, 804, 3, 3, 100, 59 * GB)
+    check("of three that ask at the same time the second one has its memory before the first: the third one waits", 804 not in continued and 802 in continued and 3 in d.short and d.free_now(100) == v.left(100) - 109 * GB,
+          str((continued, d.free_now(100) / GB, v.left(100) / GB)))
+    v.p[(1, 100)][2] += 109 * GB
+    go(d, 2)
+    check("... also when the first one has it", 804 not in continued and d.free_now(100) == v.left(100), str((continued, d.free_now(100) / GB, v.left(100) / GB)))
+
 d, v = machine(1)
 continued.clear()
 O, G1, G2 = job(d, "owner", 100 * GB), job(d, "guest1"), job(d, "guest2")
@@ -1040,6 +1069,29 @@ go(d, 3)
 check("one that does not come again is forgotten after two seconds", 79 not in d.short, str(list(d.short)))
 interrupted.clear()
 continued.clear()
+
+# ---- an owner computes a last time and then waits for memory that its guest has ------------------------------------------------
+d, v = machine(1)
+continued.clear()
+O, G = job(d, "owner", 100 * GB), job(d, "guest", 60 * GB)
+ask(d, O, 1, 100)
+v.set(1, 100, mem=100 * GB)
+go(d, 32)
+ask(d, G, 2, 100)
+go(d, 1)
+v.set(2, 100, units=7, mem=60 * GB, w=9, r=8)
+v.p[(1, 100)][:] = [9, 0, 100 * GB, 6, 5]
+go(d, 2)
+check("(the owner computes, its guest is off)", v.off == {2} and on(d, 100) == {"owner": ACTIVE, "guest": LENT}, str((v.off, on(d, 100))))
+n = len(evs(d, "off"))
+v.p[(1, 100)][:] = [0, 0, 100 * GB, 7, 7]                    # one more short kernel, done before anybody looks
+d.let_on(3, 900, 1, 1, 100, 60 * GB)
+go(d, 3)
+check("the guest goes on, once and for good: the kernel that is done is no sign that the owner computes", continued == [] and v.off == set() and len(evs(d, "off")) == n and on(d, 100) == {"owner": LENT, "guest": ACTIVE},
+      str((v.off, on(d, 100), evs(d, "off")[n:])))
+v.p[(1, 100)][3] += 1                                        # (another thread of it launches something)
+go(d, 0.2)
+check("... the next one it launches is", v.off == {2} and on(d, 100) == {"owner": ACTIVE, "guest": LENT}, str((v.off, on(d, 100))))
 
 # ---- two jobs, each waits for memory that the other one has on another card ------------------------------------------------------
 d, v = machine(2)
@@ -1321,6 +1373,22 @@ n.policy.leave(W, 2, None, clock[0])
 del v.p[(2, 100)]
 go(n, 1)
 check("... but when that one has left", on(n, 100) == {"stuck": ACTIVE} and v.off == set(), str((on(n, 100), v.off)))
+
+# ---- a job has crashed, the system writes its dump for minutes: its card is lent, and another daemon comes ----------------------
+d, v = machine()
+X, B = job(d, "crashed", 20 * GB), job(d, "small", 20 * GB)
+ask(d, X, 1, 100)
+v.set(1, 100, units=5, mem=5 * GB, w=9, r=8)
+go(d, 2)
+usual, dm.dumping_core = dm.dumping_core, lambda pid: pid == 1
+ask(d, B, 2, 100)
+go(d, 3)
+v.set(2, 100, units=7, mem=9 * GB)
+check("the card of a job that has crashed is lent at once", on(d, 100) == {"crashed": LENT, "small": ACTIVE} and v.off == set(), str((on(d, 100), v.off)))
+n = replaced(d, v)
+go(n, 3)
+check("... and stays lent when another daemon comes: what it has left there does not go on", on(n, 100) == {"crashed": LENT, "small": ACTIVE} and v.off == set(), str((on(n, 100), v.off)))
+dm.dumping_core = usual
 
 # ---- somebody attaches a debugger to a job that is off its card -------------------------------------------------------
 d, v = machine()
@@ -1683,33 +1751,38 @@ go(d, 33)
 check("... and goes on when that one is quiet as well", v.off == set(), str(v.off))
 
 # ---- an owner that cannot run keeps nobody from its card --------------------------------------------------------------------
-d, v = machine()
-S, Y, G = job(d, "server", 60 * GB), job(d, "both", 20 * GB), job(d, "guest", 20 * GB)
-ask(d, S, 1, 101)
-v.set(1, 101, mem=60 * GB)
-go(d, 31)
-ask(d, Y, 2, 100)
-v.set(2, 100, mem=9 * GB)
-ask(d, Y, 2, 101)
-go(d, 1)
-ask(d, G, 3, 100)
-go(d, 31)
-v.set(3, 100, mem=9 * GB)                                    # a guest on its own card, with nothing to do at first
-go(d, 1)
-v.set(2, 100, units=7, mem=9 * GB, w=8, r=7), v.set(2, 101, units=7, mem=9 * GB, w=8, r=7)
-go(d, 0.3)
-check("(one process on a card of its own and a borrowed one computes)", on(d, 100) == {"both": ACTIVE, "guest": LENT} and on(d, 101) == {"server": LENT, "both": ACTIVE} and v.off == {3}, str((v.off, on(d, 100), on(d, 101))))
-v.p[(1, 101)][:] = [9, 0, 60 * GB, 6, 5]
-go(d, 0.3)
-check("(the owner of the other card is back; nobody uses the first card now, its guest may)", v.off == {2} and on(d, 100) == {"both": LENT, "guest": ACTIVE}, str((v.off, on(d, 100))))
-v.p[(3, 100)][:] = [5, 0, 9 * GB, 6, 5]
-go(d, 0.3)
-check("the guest on its own card has something to do: it goes ahead, the owner cannot run anyway", v.off == {2} and on(d, 100) == {"both": LENT, "guest": ACTIVE}, str((v.off, on(d, 100))))
-W = job(d, "next", 20 * GB)
-v.p[(1, 101)][:] = [0, 0, 60 * GB, 6, 6]
-go(d, 33)
-check("... and is taken off when that one is back: what it had under way on both cards goes on at once", v.off == {3} and on(d, 100) == {"both": ACTIVE, "guest": LENT} and on(d, 101) == {"server": LENT, "both": ACTIVE},
-      str((v.off, on(d, 100), on(d, 101))))
+for late in (False, True):
+    d, v = machine()
+    S, Y, G = job(d, "server", 60 * GB), job(d, "both", 20 * GB), job(d, "guest", 20 * GB)
+    ask(d, S, 1, 101)
+    v.set(1, 101, mem=60 * GB)
+    go(d, 31)
+    ask(d, Y, 2, 100)
+    v.set(2, 100, mem=9 * GB)
+    ask(d, Y, 2, 101)
+    go(d, 1)
+    ask(d, G, 3, 100)
+    go(d, 31)
+    v.set(3, 100, mem=9 * GB)                                    # a guest on its own card, with nothing to do at first
+    go(d, 1)
+    v.set(2, 100, units=7, mem=9 * GB, w=8, r=7), v.set(2, 101, units=7, mem=9 * GB, w=8, r=7)
+    go(d, 0.3)
+    check("(one process on a card of its own and a borrowed one computes)", on(d, 100) == {"both": ACTIVE, "guest": LENT} and on(d, 101) == {"server": LENT, "both": ACTIVE} and v.off == {3}, str((v.off, on(d, 100), on(d, 101))))
+    v.p[(1, 101)][:] = [9, 0, 60 * GB, 6, 5]
+    go(d, 0.3)
+    check("(the owner of the other card is back; nobody uses the first card now, its guest may)", v.off == {2} and on(d, 100) == {"both": LENT, "guest": ACTIVE}, str((v.off, on(d, 100))))
+    v.p[(3, 100)][:] = [5, 0, 9 * GB, 6, 5]
+    go(d, 0.3)
+    check("the guest on its own card has something to do: it goes ahead, the owner cannot run anyway", v.off == {2} and on(d, 100) == {"both": LENT, "guest": ACTIVE}, str((v.off, on(d, 100))))
+    v.p[(1, 101)][:] = [0, 0, 60 * GB, 6, 6]
+    if late:                                                 # (somebody has a look at it just when it is to be put back: that is done when they leave)
+        v.refuse = {2}
+        go(d, 33)
+        check("(put back later)", v.off == {2} and d.owed == {2: 7} and on(d, 101) == {"server": LENT, "both": ACTIVE}, str((v.off, d.owed, on(d, 101))))
+        v.refuse = set()
+    go(d, 2 if late else 33)
+    check("... and is taken off when that one is back: what it had under way on both cards goes on at once", v.off == {3} and on(d, 100) == {"both": ACTIVE, "guest": LENT} and on(d, 101) == {"server": LENT, "both": ACTIVE},
+          str((v.off, on(d, 100), on(d, 101))))
 
 # ---- taken for stuck on its own card and a borrowed one: card by card ---------------------------------------------------------
 d, v = machine()

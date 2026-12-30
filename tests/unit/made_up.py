@@ -24,6 +24,7 @@ class Driver:
         self.p, self.total, self.traffic, self.off, self.refuse, self.log = {}, 192 * GB, {}, set(), set(), []
         self.frozen = set()                                    # processes that are held
         self.host = {}                                         # (process, address) -> what is there, in memory its kernels can read
+        self.known = True                                      # do we know where the processes keep the positions of all their queues?
 
     def set(self, pid, card, units=0, sdma=0, mem=0, w=5, r=5):
         self.p[(pid, card)] = [units, sdma, mem, w, r]
@@ -84,7 +85,8 @@ def caught(what):
 
 def machine(n=2, **cfg):
     v = Driver()
-    dm.kfd = types.SimpleNamespace(proc_card_stats=v.stats, proc_vram=lambda p, c: v.p.get((p, c), [0, 0, 0])[2], memory_traffic=lambda m: v.traffic.get(m, 0), memory_activity=lambda m: None, running=lambda pid: True)
+    dm.kfd = types.SimpleNamespace(proc_card_stats=v.stats, proc_vram=lambda p, c: v.p.get((p, c), [0, 0, 0])[2], memory_traffic=lambda m: v.traffic.get(m, 0), memory_activity=lambda m: None, running=lambda pid: True,
+                                   queues_on=lambda p, c: int((p, c) in v.p))
     dm.gpupause = v.helpers()
     dm.pause = types.SimpleNamespace(supported=lambda pid: True, freeze=v.freeze, thaw=v.thaw)
     d = object.__new__(Daemon)
@@ -106,6 +108,7 @@ def machine(n=2, **cfg):
     d.job_cpu = lambda key, pids: 0.0
     d.available = v.left
     d.queues.read = None
+    d.queues.complete = lambda pid, card, n: v.known
     d.shared.read = v.read
     d.queues.positions = lambda pid, card=None: ((v.p[(pid, card)][3], v.p[(pid, card)][4]),) if (pid, card) in v.p else ()
     d.policy.usual, d.policy.typical, d.policy.room, d.policy.halted = d.usual_of, d.typical, d.may_join, d.halted
@@ -172,7 +175,8 @@ def replaced(d, v):
     n, _ = machine(len(d.cards))
     n.says = d.says
     n.v, n.available, n.jobinfo, n.mem, n.asks_as, n.off_path, n.books_path = v, v.left, d.jobinfo, d.mem, d.asks_as, d.off_path, d.books_path
-    dm.kfd = types.SimpleNamespace(proc_card_stats=v.stats, proc_vram=lambda p, c: v.p.get((p, c), [0, 0, 0])[2], memory_traffic=lambda m: v.traffic.get(m, 0), memory_activity=lambda m: None, running=lambda pid: True)
+    dm.kfd = types.SimpleNamespace(proc_card_stats=v.stats, proc_vram=lambda p, c: v.p.get((p, c), [0, 0, 0])[2], memory_traffic=lambda m: v.traffic.get(m, 0), memory_activity=lambda m: None, running=lambda pid: True,
+                                   queues_on=lambda p, c: int((p, c) in v.p))
     dm.gpupause = v.helpers()
     dm.pause = types.SimpleNamespace(supported=lambda pid: True, freeze=v.freeze, thaw=v.thaw)
     v.frozen.clear()                                           # (pause.cleanup_leftovers: whoever was held goes on)

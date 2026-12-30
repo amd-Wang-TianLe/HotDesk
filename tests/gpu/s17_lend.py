@@ -17,6 +17,8 @@ something it goes first again. (--lend-after-s 6 here instead of the default 30.
   H  three jobs on one card: whoever came first goes first - a borrower that has something to do again while the owner computes
      waits, it does not drive the owner off
   I  a borrower that is off the card starts another process: that one waits with it
+  J  an owner on two cards that has copied a lot from one to the other before it went quiet: the driver says so late, when the
+     borrower's queues come; that is no sign of life of the owner, the borrower stays on the card
 """
 import json
 import os
@@ -213,8 +215,15 @@ r4 = (S4.result or {}).get("rounds", [])
 i1 = next((p for p in I4.results() if str(p.get("label", "")).endswith(".1")), {})
 b.check("I. 借卡的停着时又起了一个进程：它也等着，主人算完、安静了以后才上卡", owner_right(S4) and len(r4) == 2 and bool(i1) and i1["t_loop0"] > r4[1]["t1"] + AFTER - 1.5,
         f"主人那段算完 {i1.get('t_loop0', 0) - (r4[1]['t1'] if len(r4) == 2 else 0):.1f} 秒后它才开始算")
+JO = owner("JO", 5, 100, 2, 22.0, cards=2)
+JO.argv += ["--copies", "400"]
+JB = [small(f"JB{i}", "hip", 5, 1.5, at=t) for i, t in enumerate((1.0, 13.0, 16.5))]       # one that waits for the pause, two that come in it
+b.run(jobs=[JO, *JB], timeout=120)
+b.check_results(JB)
+b.check("J. 主人停下来之前在两张卡之间拷过很多数据：借卡的一上来，驱动才把那些计数写出来，这不算主人又在算，借卡的没有被拿下来过", owner_right(JO) and len(of("lend", "JO")) >= 1
+        and not any(of("off", j.label) for j in JB), f"借出 {len(of('lend', 'JO'))} 次；借卡的被拿下来 {[len(of('off', j.label)) for j in JB]} 次，从发出到开始算 {[round(j.result['t_loop0'] - j.t_launch, 1) if j.result else None for j in JB]} 秒")
 b.referee_stop()
-b.check_exclusive(expect_overlap=(("G1", "GX"), ("B3", "S3"), ("S3", "W3"), ("B3", "W3"), ("I4", "S4")))
+b.check_exclusive(expect_overlap=(("G1", "GX"), ("B3", "S3"), ("S3", "W3"), ("B3", "W3"), ("I4", "S4"), *((j.label, "JO") for j in JB)))
 bad += long_ones()
 # ---- what the host can look up about it ------------------------------------------------------------------------------------------
 rows = json.loads(sh(["sudo", "-n", "python3", "-m", "hotdesk", "cards", "--events", b.events, "--minutes", "60", "--json"], cwd=HD).stdout or "[]")
@@ -224,7 +233,7 @@ ra, rs, ro = row("A"), row("S2"), row("O0")
 u = [o for o in ra.get("others", []) if label(o) == "S1"]
 b.check("事后在主机上查（hotdesk cards --json）：谁在什么时候用过这个任务的卡；没借过的写着没有人", {label(o) for o in ra.get("others", [])} == {"S1", "S2"} and not ra.get("off") and len(u) == 1
         and u[0]["from"] <= S1.result["t_loop0"] and abs(u[0]["to"] - S1.result["t_end"]) < 1.5 and bool(ro) and not ro["others"] and not ro["off"],
-        f"A 的卡上：" + "；".join(f"{label(o)} {o['s']} 秒" for o in ra.get("others", [])))
+        "A 的卡上：" + "；".join(f"{label(o)} {o['s']} 秒" for o in ra.get("others", [])))
 b.check("... 借卡的活什么时候被拿下来、停了多久，和记录一致", bool(back) and [round(x["s"], 1) for x in rs.get("off", [])][:len(back)] == [round(e["off_s"], 1) for e in back]
         and all(x["why"] == "owner" for x in rs["off"]), str([x["s"] for x in rs.get("off", [])]))
 b.check("主人和借卡的同时在算的时间很短（从主人开始算到借卡的停下）", ov <= 0.3 and not bad, f"A 部分 {ov:.2f} 秒；其余 " + "；".join(f"{o['jobs']} {o['both_computing']}" for o in bad))

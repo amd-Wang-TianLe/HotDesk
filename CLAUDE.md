@@ -293,8 +293,8 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
       `up` sends SIGTERM on top. As an exception out of the signal handler the second signal cut the clean-up short.
     - *Whoever came first goes first*, also among several guests of one card (`on_wake` compares `since`; the first version
       took off whoever computed, and a guest that woke up drove the owner off its own card). While its card is lent an owner's
-      queues' write positions are looked at every 4 ms (`watch_owners`); the driver's own counters are only a second line (they
-      miss a short kernel). A guest that was interrupted goes on before anybody new is let on (`lendable`), when who interrupted
+      queues' write positions are looked at every 4 ms (`watch_owners`); the driver's own counters are only a second line, for a job of which we
+      do not know where all of its queues are (they miss a short kernel, and they move late: see the table below). A guest that was interrupted goes on before anybody new is let on (`lendable`), when who interrupted
       it is quiet, has gone - or has got stuck itself (`give_back`, `set_aside`): without the last one that card was lost.
     - *Held is not off*: what a held process has launched goes on. Its other cards are not free before that is done (`not_here`).
     - *A process is off all its cards or none*, but the books are kept card by card. One that is off because of one card cannot
@@ -332,8 +332,8 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
       counts as wanted all the same, with `--stuck-end-s` (`s15_stuck` part F found that it did not).
     - *Memory that somebody was just let go to take is not there any more* (`takes`, `under_way`, `free_now`): the driver books it a moment
       later, and until then "how much is left?" is answered with the old number. Two that waited were let go for the same GB, and one failed.
-      A thread waits for each of these calls, so it has one of them under way at most: that is how long the books are kept. Use
-      `free_now`, not `available`, where something is decided. Whoever came to the card first gets memory first (`poll_short`).
+      A thread waits for each of these calls, so it has one of them under way at most: that is how long the books are kept. They need
+      not get it in the order in which they were let go (`has_taken`). Use `free_now`, not `available`, where something is decided. Whoever came to the card first gets memory first (`poll_short`).
     - *They can wait for each other around several cards*, too (`without_hope`): A for what B has on one card, B for what A has on the
       other. Nobody on either card sees that. The last to come is let go, but only when lending an idle card would long have solved it.
     - *Stuck* is judged over all cards of a job together, and only while something of it is on a card: a server without

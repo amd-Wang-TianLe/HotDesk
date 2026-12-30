@@ -6,7 +6,8 @@ between. Knows nothing about HotDesk.
 Every card holds its own array and does the same steps (see common.py); --sit: stay S seconds after the last round;
 --more-gb: from its second round on it holds that much more; --gpu-memory-utilization F: like a model server it stops with an
 error when less than this share of a card is free at its start; --needs-free F: the same, as a script does that says nothing
-about it in a way HotDesk knows.
+about it in a way HotDesk knows; --copies K: at the end of each round every array goes to the next one
+of its cards and back K times (what the driver has counted of that it says only when somebody else comes to the card).
 """
 import argparse
 import os
@@ -28,6 +29,7 @@ ap.add_argument("--sit", type=float, default=0)
 ap.add_argument("--more-gb", type=float, default=0)
 ap.add_argument("--gpu-memory-utilization", type=float, default=0)
 ap.add_argument("--needs-free", type=float, default=0)
+ap.add_argument("--copies", type=int, default=0)
 ap.add_argument("--n", type=int, default=1 << 24)
 a = ap.parse_args()
 import torch  # noqa: E402
@@ -43,6 +45,7 @@ xs = [torch.arange(a.n, dtype=torch.int32, device=d) for d in devs]
 keep = [torch.empty(int(a.mem_gb * (1 << 30)), dtype=torch.uint8, device=d).fill_(7) for d in devs]
 for d in devs:
     torch.cuda.synchronize(d)
+there = [torch.empty_like(x, device=devs[(i + 1) % a.cards]) for i, x in enumerate(xs)] if a.copies else []
 rounds, t_loop0, more_s = [], time.time(), 0.0
 for r in range(a.rounds):
     if r:
@@ -59,6 +62,12 @@ for r in range(a.rounds):
         for d in devs:
             torch.cuda.synchronize(d)
         ms.append((time.perf_counter() - t) * 1e3)
+    for _ in range(a.copies):
+        for x, y in zip(xs, there):
+            y.copy_(x)
+            x.copy_(y)
+    for d in devs:
+        torch.cuda.synchronize(d)
     s = common.summary(ms)
     rounds.append({"t0": t0, "t1": time.time(), "p50": s["p50"], "p90": s["p90"], "first_ms": round(ms[0], 2), "max": s["max"]})
 loop_s = time.time() - t_loop0

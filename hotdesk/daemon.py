@@ -17,7 +17,6 @@ import os
 import select
 import signal
 import struct
-import sys
 import time
 import types
 from dataclasses import dataclass, field
@@ -299,6 +298,7 @@ class Daemon:
         self.ending: dict = {}                        # process -> (its start time, when to end it the hard way)
         self.ended: set = set()                       # jobs that have been told to end
         self.lent_out: dict = {}                      # (owner, card) -> its queue positions when the card was lent (watched closely)
+        self.sees: dict = {}                          # (job key, card) -> (its processes there, do we know where all their queues are) (sees_launches)
         self.rooms: dict = {}                         # (job key, card) -> when somebody last asked whether it fits there, and the answer
         self.open_to_all: set = set()                 # (owner, card) lent without asking what the borrower needs (long idle, little memory)
         self.off: dict = {}                           # (job key, card) -> its work is off that card: {"pids", "why", "t"}
@@ -356,6 +356,7 @@ class Daemon:
             on = (kw.get("job"), kw.get("card"))
             self.act.pop(on, None)
             self.tracks.pop(on, None)
+            self.sees.pop(on, None)
             self.lent_out.pop(on, None)
             self.asked.pop(on, None)
             self.open_to_all.discard(on)
@@ -1421,9 +1422,22 @@ class Daemon:
         for tid, x in list(taking.items()):
             if x["pid"] in self.held:
                 x["t"] = now                            # (it cannot take it before it is let loose)
-            if now - x["t"] > TAKING_S or kfd.proc_vram(x["pid"], card) >= x["will_have"]:
+            if kfd.proc_vram(x["pid"], card) >= x["will_have"]:
+                self.has_taken(tid, card)
+            elif now - x["t"] > TAKING_S:
                 del taking[tid]
         return list(taking.values())
+
+    def has_taken(self, tid: int, card: int) -> None:
+        """What this thread was let go to take is booked, or its call has come back. Those that were let go before it and are not done yet
+        have reckoned without it: when they are, that much less is left."""
+        taking = self.taking.get(card, {})
+        x = taking.get(tid)
+        for t, y in taking.items() if x is not None else ():      # (in the order in which they were let go)
+            if t == tid:
+                break
+            y["leaves"] -= x["size"]
+        taking.pop(tid, None)
 
     def free_now(self, card: int) -> int:
         """Memory that is left on the card for the next one who asks. The driver books an allocation a moment after we have let the
@@ -1432,13 +1446,14 @@ class Daemon:
 
     def takes(self, tid: int, pid: int, card: int, size: int) -> None:
         """This thread is let go to take so much memory on a card that others are on as well."""
-        self.taking.setdefault(card, {}).pop(tid, None)
+        self.has_taken(tid, card)
         try:
             leaves = self.free_now(card) - size
         except OSError:
             return
-        mine = sum(x["size"] for x in self.taking[card].values() if x["pid"] == pid)
-        self.taking[card][tid] = {"t": time.monotonic(), "pid": pid, "size": size, "leaves": leaves, "will_have": kfd.proc_vram(pid, card) + mine + size}
+        taking = self.taking.setdefault(card, {})
+        mine = sum(x["size"] for x in taking.values() if x["pid"] == pid)
+        taking[tid] = {"t": time.monotonic(), "pid": pid, "size": size, "leaves": leaves, "will_have": kfd.proc_vram(pid, card) + mine + size}
 
     def unaccounted(self, card: int):
         """Memory in use on the card that no live process accounts for: a fixed base - plus, for a
@@ -1882,15 +1897,27 @@ class Daemon:
         return busy
 
     def at_work(self, key: tuple, card: int) -> bool:
-        """Something of the job is on the card - at this moment, not at the last look."""
+        """Something of the job is on the card - at this moment, not at the last look. (What one that has crashed has left there is nothing: it
+        will never go on.)"""
         pids = self.policy.present[card][key].pids
-        return any(w != r for q in pids for w, r in self.queues.positions(q, card)) or any(kfd.proc_card_stats(q, card)["cu_occupancy"] for q in pids)
+        return (any(w != r for q in pids for w, r in self.queues.positions(q, card)) or any(kfd.proc_card_stats(q, card)["cu_occupancy"] for q in pids)) \
+            and not all(dumping_core(q) for q in pids)
 
     def launched(self, key: tuple, card: int) -> tuple:
         """The write positions of the job's queues on this card: they move when its host side launches something, also while
         its work is off the card."""
         p = self.policy.present[card].get(key)
         return tuple(w for q in sorted(p.pids) for w, _r in self.queues.positions(q, card)) if p is not None else ()
+
+    def sees_launches(self, key: tuple, card: int, p) -> bool:
+        """Do we know where all queues of this job on the card keep their positions? Then every launch and every copy is seen there, and
+        what the driver's counters say besides is none: what the card has counted for a queue is written down when the card's list of queues
+        is loaded anew - because somebody else has just created one. (Next to a real server every first guest after a pause was taken off again
+        a tenth of a second after it had come, and waited for half a minute.)"""
+        known = self.sees.get((key, card))
+        if known is None or known[0] != p.pids:
+            known = self.sees[(key, card)] = set(p.pids), all(self.queues.complete(q, card, kfd.queues_on(q, card)) for q in p.pids)
+        return known[1]
 
     def track_of(self, key: tuple, card: int, now: float) -> Track:
         return self.tracks.setdefault((key, card), Track(now))
@@ -2111,6 +2138,7 @@ class Daemon:
                 if e == errno.ETIMEDOUT:                # (the driver may still do it: it stays written down until that is settled)
                     self.owed[q] = born
             self.let_go([q for q, e in r.items() if not e] + list(left))
+            self.run_again(key, {q for q in left if q not in self.owed})
             for q in new:
                 self.off_pids.pop(q, None)
             self.note_off()
@@ -2144,7 +2172,7 @@ class Daemon:
             self.tracks[(key, c)] = Track(now, before.get(c, 0.0))
             if (key, c) in self.act:
                 self.act[(key, c)]["last"] = now
-        self.run_again(key, cards, {q for q in go if q not in self.owed}, now)
+        self.run_again(key, {q for q in go if q not in self.owed})
         self.all_there(key)
         if t0:
             self.event("back", job=key, cards=[self.index_of[c] for c in cards], off_s=round(now - min(e["t"] for e in t0), 2), took_s=took,
@@ -2160,15 +2188,14 @@ class Daemon:
         if a is not None:
             a["t"], a["early"], a["seen"] = time.monotonic(), [], []
 
-    def run_again(self, key: tuple, cards, pids: set, now: float) -> None:
-        """These processes of the job go on, on account of ``cards``. On a card of theirs that has been lent meanwhile what they
-        had under way goes on now as well: whose turn is it there?"""
+    def run_again(self, key: tuple, pids) -> None:
+        """These processes of the job go on, on all of their cards. On one that has been lent meanwhile what they had under way goes on now
+        as well: whose turn is it there? Seen in the next round, a few milliseconds from now (watch_owners)."""
         j = self.policy.jobs.get(key)
-        for c in [c for c in (j.cards if j is not None and not self.stopping else ()) if c not in cards and (key, c) not in self.off and (key, c) not in self.paused]:
+        for c in j.cards if j is not None else ():
             p = self.policy.present[c][key]
-            if p.state == LENT and p.pids & pids and self.at_work(key, c):
-                self.lent_out.pop((key, c), None)
-                self.on_wake(key, c, p, now)
+            if p.state == LENT and p.pids & set(pids):
+                self.lent_out[(key, c)] = None
 
     def hold(self, key: tuple, card: int) -> bool:
         """Hold the job's processes on this card: all of them - or none, and False. One that is held already because of another
@@ -2196,7 +2223,7 @@ class Daemon:
         self.tracks[(key, card)] = Track(now, h.get("still", 0.0))
         if (key, card) in self.act:
             self.act[(key, card)]["last"] = now
-        self.run_again(key, [card], go, now)
+        self.run_again(key, go)
 
     def let_go(self, pids: list) -> dict:
         """Let the driver put the work of these processes back. Whoever it cannot be done for now - a debugger has been attached
@@ -2238,6 +2265,9 @@ class Daemon:
                 self.event("mended", job=k, card=card, what="two jobs had this card")
                 self.policy.set_state(k, card, LENT)
                 self.lent_out[(k, card)] = None         # (what it has there is seen at the next look: then it waits for its turn)
+            for k, p in pres.items():                   # whoever has left the card to somebody is watched (an exception in watch_owners ends that)
+                if p.state == LENT and (k, card) not in self.off and (k, card) not in self.paused:
+                    self.lent_out.setdefault((k, card))
 
     def pay(self) -> None:
         """Once a second: whoever should be on the cards again and is not."""
@@ -2251,6 +2281,7 @@ class Daemon:
             self.event("back_at_last", pid=q, job=m.key if m is not None else None)
             if m is not None:
                 self.all_there(m.key)
+                self.run_again(m.key, {q})
         if self.owed != was:
             self.note_off()
 
@@ -2371,10 +2402,10 @@ class Daemon:
             if p is None or p.state != LENT or (key, card) in self.off or (key, card) in self.paused:
                 del self.lent_out[(key, card)]
                 continue
-            pos = tuple(x for q in sorted(p.pids) for x in self.queues.positions(q, card))
-            if seen is None:
+            pos = self.launched(key, card)              # (where the card has got to is written down late: that alone is no launch)
+            if seen is None:                            # (nobody has watched it up to now - a new daemon - or it has just been put back)
                 self.lent_out[(key, card)] = pos
-            elif pos != seen and not self.elsewhere(p):      # (then it is seen when its work is back)
+            if (pos != seen if seen is not None else self.at_work(key, card)) and not self.elsewhere(p):      # (then it is seen when its work is back)
                 del self.lent_out[(key, card)]
                 self.on_wake(key, card, p, now)
 
@@ -2417,14 +2448,14 @@ class Daemon:
 
     def look_at(self, key: tuple, card: int, p, traffic: int, with_cpu: bool, now: float) -> None:
         if p.state == LENT:                             # watched closely: the moment it uses the card again
-            if self.on_card_now(key, card, p, unknown_is_busy=False) and not self.elsewhere(p):
+            if self.on_card_now(key, card, p, unknown_is_busy=False) and not self.elsewhere(p) and not self.sees_launches(key, card, p):
                 self.on_wake(key, card, p, now)
             return
         busy = self.on_card_now(key, card, p, unknown_is_busy=True)
         a = self.act[(key, card)]
         t = self.track_of(key, card, now)
         pos = tuple(x for q in sorted(p.pids) for x in self.queues.positions(q, card))
-        t.look(now, pos, a["units"], a["sdma"], a["vram"], traffic)
+        t.look(now, pos, a["units"], 0 if self.sees_launches(key, card, p) else a["sdma"], a["vram"], traffic)
         n = sum(w for w, _r in pos)                     # (short kernels, one after the other: at the moment of a look there is mostly none)
         a["runs"] = bool(a["units"]) or n - a.get("n", n) >= BUSY_LAUNCHES * (now - a.get("t_n", now)) > 0
         a["n"], a["t_n"] = n, now
@@ -2580,8 +2611,8 @@ class Daemon:
         """Somebody else may use the card from now on; what this job launches there is noticed (watch_owners)."""
         self.policy.set_state(key, card, LENT)
         if (key, card) not in self.off:
-            t = self.tracks.get((key, card))
-            self.lent_out[(key, card)] = t.seen[0] if t is not None and t.seen else None
+            t, pos = self.tracks.get((key, card)), self.launched(key, card)      # (has it launched something since the last look? Then the next
+            self.lent_out[(key, card)] = pos if t is not None and t.seen and pos == tuple(w for w, _r in t.seen[0]) else None      # one: is that at work?)
 
     def not_fed(self, key: tuple, now: float) -> bool:
         """A job that got nowhere is to make room. Is its host just writing something for it - does it work on that at this very moment?
@@ -2937,7 +2968,7 @@ class Daemon:
         m, old = self.members.get(pid), self.short.pop(tid, None)      # (old: interrupted by a signal and made again - it goes on waiting)
         if m is None or m.key not in pres or (len(pres) < 2 and card not in self.drain):
             return False
-        self.taking.get(card, {}).pop(tid, None)        # (its last call has come back)
+        self.has_taken(tid, card)                       # (its last call has come back)
         try:
             left = self.free_now(card) - self.kept_back(m.key, card)
         except OSError:

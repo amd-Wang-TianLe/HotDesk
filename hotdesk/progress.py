@@ -47,6 +47,10 @@ class Queues:
     def forget(self, pid: int) -> None:
         self.at.pop(pid, None)
 
+    def complete(self, pid: int, card: int, n: int) -> bool:
+        """Do we know where all of the ``n`` queues are that the driver says this process has on the card?"""
+        return sum(c == card for c, _w, _r in self.at.get(pid, ())) >= n
+
     def positions(self, pid: int, card: int | None = None) -> tuple:
         """((write, read), ...) of the process's queues on this card (None: on all), in a fixed order. A queue that has
         been given up may still be listed: what its memory holds now either stands still or counts as movement."""

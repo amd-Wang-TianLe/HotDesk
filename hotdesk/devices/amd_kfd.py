@@ -228,6 +228,11 @@ def holders() -> dict[int, dict[int, int]]:
     return out
 
 
+def queues_on(pid: int, gpu_id: int) -> int:
+    """How many queues this process has on this card."""
+    return sum(_read(q, "0") == str(gpu_id) for q in glob.glob(f"{SYS}/proc/{pid}/queues/*/gpuid"))
+
+
 def opened_by() -> list[int]:
     """pids that have the driver open (with or without queues)."""
     out = []

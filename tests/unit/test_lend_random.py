@@ -5,6 +5,7 @@ machine for hours of made-up time. The rules that must hold whatever happens:
   * never two jobs with something on one card (but for the moment in which an owner that has launched something gets it back)
   * whose work is off the cards is known: the driver's list and the daemon's are the same, and at the end nobody is off
   * an allocation that is let go fits; whoever came to a card first is never held
+  * a guest is only taken off for somebody who does something: the driver writes down what others have copied when it comes (late)
   * no card stays unused for minutes while somebody could use it: a guest that was interrupted, a job at the door that fits
   * a kernel that stays on its card for good and was taken off it is back within a second when its host has written something for it
     (within five when nothing it does can be seen on the card or a clock runs in that memory, within twenty when both is so: it takes a few
@@ -163,10 +164,15 @@ class Actor:
             self.first = self.first[1:] if got else self.first
             return got is not None
         what, off = self.plan[0], any(p in v.off for p in self.pids.values())
+        if what[0] in ("stuck", "dead", "serve") and len(what) == 2 and not self.held:
+            what.append("launched")                        # the kernel that stays there from now on has been launched like any other
+            for c in self.cards:
+                v.p[(self.pids[c], c)][3] += 2
         if self.held:                                      # its processes are held (the older way): nothing of it goes on, but what
             self.waits += DT                               # it had launched is done
             for k in self.every():
                 v.p[k][0], v.p[k][4] = 0, v.p[k][3]
+            del what[2:]                                   # (a kernel that stays there is launched again when it is let loose)
             return True
         if what[0] == "work":
             if off:
@@ -310,7 +316,22 @@ def run(seed, hours, n=3):
                 looked_at[q] = clock[0] + rng.choice([3, 30, 200])
                 v.refuse.add(q)
                 seen["debugged"] += 1
+        before_it = {(k, c["gpu_id"]) for c in d.cards for k in d.policy.present[c["gpu_id"]]}
         tick(d, v)
+        for c in d.cards:                                  # somebody has just come onto a card: what the others there have copied so far
+            g = c["gpu_id"]                                # is written down now
+            if any((k, g) not in before_it for k in d.policy.present[g]):
+                for (q, x), p in v.p.items():
+                    if x == g and rng.random() < 0.5:
+                        p[1] += rng.randint(1, 5000)
+        asked_back = [e["job"] for e in d.log[logged:] if e["ev"] == "moves_again"]      # (its host has written something: a clock may be all it was)
+        had_it = {(e["job"], e["card"]) for e in d.log[logged:] if e["ev"] == "lent"}      # (one that wakes up before the owner has been quiet for long waits)
+        for e in d.log[logged:]:
+            g = 100 + e["cards"][0] if e["ev"] == "off" else None
+            if g is not None and e["why"] == "owner" and (e["job"], g) in had_it:
+                them = [a for a in actors if g in a.cards and not e["job"].endswith(a.name)]
+                assert any(a.more or a.plan and a.plan[0][0] not in ("idle", "grow") or any(k.endswith(a.name) for k in asked_back) for a in them), \
+                    f"seed {seed}: {e['job']} was taken off card {g} and nobody does anything there: {[(a.name, a.plan[:1]) for a in them]}"
         for c in d.cards:
             g = c["gpu_id"]
             on_it = [a.name for a in actors if a.there(v, g)]
@@ -337,7 +358,8 @@ def run(seed, hours, n=3):
             for k in EVENTS:
                 seen[k] += sum(e["ev"] == k for e in d.log)
             taking = d.taking
-            d, logged = replaced(d, v), 0                   # another daemon; the calls that wait are given to it by the keeper
+            d = replaced(d, v)                              # another daemon; the calls that wait are given to it by the keeper
+            logged = len(d.log)                             # (a guest that was off is off again: whoever interrupted it may have become quiet just now)
             d.taking = taking                              # (by the time it decides anything the driver has booked what was let go before)
             unused.clear()                                  # (it has to see for itself for how long somebody has been quiet)
             seen["daemons"] += 1

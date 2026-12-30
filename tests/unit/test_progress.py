@@ -48,6 +48,11 @@ check("no cards, not stuck", stuck_for([], 60.0) == 0.0)
 
 mem = {(7, 0x1000): 41, (7, 0x1008): 40, (7, 0x2000): 3, (7, 0x2008): 3}
 q = Queues(read=lambda pid, addr, n: struct.pack("=Q", mem[(pid, addr)]) if (pid, addr) in mem else None)
+q.note(70, 100, 1, 2)
+q.note(70, 100, 3, 4)
+q.note(70, 101, 5, 6)
+check("two queues of a process on this card, and we know where both are; a third one we have not seen", q.complete(70, 100, 2) and not q.complete(70, 100, 3) and q.complete(70, 101, 1) and not q.complete(71, 100, 1) and q.complete(71, 100, 0))
+q.forget(70)
 q.note(7, 100, 0x1000, 0x1008)
 q.note(7, 101, 0x2000, 0x2008)
 q.note(7, 100, 0, 0)
