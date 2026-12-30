@@ -63,8 +63,8 @@ leave nothing behind.
 | s14 a container that is stopped and started again keeps its view | 13 | - | ⁶ |
 | s15 stuck jobs: left alone while nobody waits, taken off their cards within milliseconds when somebody does, put back; a launch that computes for long; a dead-lock across eight cards; the daemon killed meanwhile; no room beside the stuck job; `--stuck-end-s`; a debugger on a job that is off; HotDesk stopped meanwhile; a kernel that stays on its card and gets work from its host now and then | 54 | - | ⁶ |
 | s16 somebody compiles next door: step time with and without the rule for the CPUs; who used them is written down; the container of a borrower that waits for its turn; a job that goes on after a pause | 17 | - | ⁶ |
-| s17 a server that sits on its memory: lends its cards while it has nothing to do and goes first when it has; who borrows and who does not; a command never seen before; memory that does not fit, and what its container can read about that; a few GB more for the owner; owner or borrower killed; an owner that gets stuck itself; three jobs on one card; a further process of a borrower that is off; what `hotdesk cards` says about all this | 45 | - | ⁶ |
-| s18 everything next to an 8-card server at once: one-card jobs, compilers, a stuck job | 126 | - | ⁶ |
+| s17 a server that sits on its memory: lends its cards while it has nothing to do and goes first when it has; who borrows and who does not; a command never seen before; memory that does not fit, and what its container can read about that; a few GB more for the owner; owner or borrower killed; an owner that gets stuck itself; three jobs on one card; a further process of a borrower that is off; what `hotdesk cards` says about all this | 49 | - | ⁶ |
+| s18 everything next to an 8-card server at once: one-card jobs, compilers, a stuck job | 133 | - | ⁶ |
 
 The last check of every scenario is "the three HotDesk processes reported no ignored exception
 and no stall of their own" (see `hotdesk/selfcheck.py`).
@@ -85,17 +85,14 @@ all of them on the CPUs and the memory of the card's own socket; see "Two CPU so
 ⁶ New since 2026-12-22 (s13, s14) and 2026-12-29 (s15 to s18); they ran on the MI300X machine with two CPU
 sockets, see "Next to a long-running service" below. On the same day s06 changed (the owner of a lent card
 goes first now), s09 got stuck jobs and restarts while cards are lent, s10 and s11 a part each about them.
-This version passed all 975 checks of the 20 scenarios there. Two scenarios had failed at first, were corrected and
-run again with the same HotDesk. In s17 a borrower finished a tenth of a second too early for what it was to show. In s10 the
-program with a timer of its own found no card: the kernel refuses to open the driver when a signal is pending at the wrong
-moment, with or without HotDesk (without it, 2 of 300 opens with a timer of 20 ms), and the runtime does not try again. The test
-program has the driver open before its timer starts now; s12 uses the same program and was run again too. In the runs before, s07,
-s09 and s16 were corrected in the same way. (s09 excuses a command that was reading the card list in the very moment in which it
-killed the viewer, see [limits](limits.md), when it says that it found no card. It knew three ways to say so, and knows "no
-ROCm-capable device is detected" as well now. The check of the step time in s16 had also failed once while containers that HotDesk
-does not manage compiled on the same machine; `hotdesk quiet` named them. And its check that the others go on compiling asked for
-less in the run that counts than before: something from each container, no longer from each of its turns. The numbers of that run
-pass the old check too, 4 units at least; it is back, and s16 was run again with it.)
+This version passed all 993 checks of the 20 scenarios there. In the runs of the versions before it
+some scenarios had failed at first and were corrected, because what was wrong was the test. In s17 a borrower finished a tenth of a second too
+early for what it was to show. In s10 the program with a timer of its own found no card: the kernel refuses to open the driver when a signal
+is pending at the wrong moment, with or without HotDesk (without it, 2 of 300 opens with a timer of 20 ms), and the runtime does not try
+again; the test program has the driver open before its timer starts now. s09 excuses a command that was reading the card list in the very
+moment in which it killed the viewer, see [limits](limits.md), when it says that it found no card; it knew three ways to say so, and knows
+"no ROCm-capable device is detected" as well now. The check of the step time in s16 failed once while containers that HotDesk does not
+manage compiled on the same machine; `hotdesk quiet` named them.
 
 Totals on these two machines (the version of 2026-12-18): 526 checks on MI308X, 525 on MI300X,
 nothing failed; the version of 2026-12-20: 613 checks on a further MI300X machine, the one of
@@ -284,7 +281,7 @@ programs and with a real model server (vLLM on eight cards, 5.5 ms per step).
 | | off after | back after | meanwhile |
 |---|---|---|---|
 | a program on one card | 6 ms | 4 ms | another program on the same card as fast as alone (0.072 ms per step, alone 0.071) |
-| eight processes that communicate | 25 ms | 29 ms | |
+| eight processes that communicate | 28 ms | 29 ms | |
 | the model server, in the middle of an answer | 70 ms | 58 ms | 40 times in a row: 5.6 - 5.7 ms per step before and after |
 
 *Stuck, or computing for long?* What is seen from outside, once a second:
@@ -316,29 +313,39 @@ That was with other work on the machine. On the same machine at night, with noth
 
 What counts is how many cores of the socket are awake: the server's own threads there ran at 3.3 GHz alone and next to 8 CPUs, at
 3.1 next to 14 and at 3.0 next to 28. Holding the compilers' CPUs at 0.8 or 1.2 GHz, giving them 14 cores with one thread
-each instead of 7 with two, or leaving out the limit of the bandwidth made no difference worth it. A twentieth of the CPUs is the default since.
+each instead of 7 with two, or leaving out the limit of the bandwidth made no difference worth it. A twentieth of the CPUs was the default then.
 
 That table is from one start of the server. How much it is depends on where the kernel has put the server's threads, and that
-changes from start to start: with 12 CPUs for the others three further starts gave +2.0 to +2.8 %; with 8 of them the one that was tried
-gave +0.6 to +1.5 %. Whoever has to stay below 2 % gives them 8 (`--background-cpus 8`).
+changes from start to start: with 12 CPUs for the others three further starts gave +2.0 to +2.8 %; with 8 of them the two that were tried
+gave +0.6 to +1.5 %. A thirtieth is the default since: 8 on that machine. Somebody else measured the same with a server and a client of their
+own: +1.6 % [1.1, 2.0] and +1.5 % [1.0, 1.9] with 8 CPUs at two starts of it, +2.9 % [2.5, 3.3] with 12, 45 % without the rule; and no less with 2 CPUs: +1.4 % [1.0, 1.7] over three
+rounds, while not one unit was compiled in four minutes (107 with 8) and `docker exec <container> true` took a second
+(starting Python there: 4.9 s, 0.8 with 8 CPUs, 0.5 with 12). So what is left is not the number of cores that are awake.
 
 *HotDesk itself* costs that server nothing that could be measured: its three processes running or stopped (`SIGSTOP`), 15 seconds
-each in turns while the server went on answering, 19 rounds: +0.2 % [-0.6, +0.9] per step.
+each in turns while the server went on answering, 19 rounds: +0.2 % [-0.6, +0.9] per step; a later version at another start of the server
+-0.4 % [-0.7, +0.3], and in the same turns +1.1 % [+0.7, +1.4] next to the compilers on 8 CPUs. Against a machine
+without HotDesk and a container without its profile somebody else compared the same 143 requests one by one, twice each: the first token came 3 ms
+later (median, of some 300; 95 of them later, 48 sooner), and for the time per step no difference could be told from that of two runs of the same
+kind. The P90 of the first token said 17 ms, but among 143 requests that is one request more or less. Starting takes a little longer: a small
+program of eight processes that communicate was ready after 20.0 s (18.9 to 21.6) with HotDesk and after 18.3 s (17.6 to 18.4) without it,
+three runs each, in turns.
 
 *Everything at once next to that server.* It holds 178 of the 191 GB of each card and answered one request a minute, 7 times alone and 6
-times with everything beside it: 170 one-card jobs that used its cards in the pauses, four containers that compiled at full load all the time, one job
-that was stuck. 5.44 ms per step alone, 5.55 beside all that (+2.1 %, nearly all of it the compilers, see above); the first token after 250 to 322 ms alone,
-196 to 271 ms beside it. Half of the one-card jobs computed 0.7 s after their launch, the last 61 s after. A command never seen before, in
-a container just started, had one of the server's cards after 30 s, which is how long the server has to be idle.
+times with everything beside it: 183 one-card jobs that used its cards in the pauses, four containers that compiled at full load all the time, one job
+that was stuck. 5.43 ms per step alone, 5.41 beside all that: nothing that shows in so few answers (in turns it is about 1 %, see above; with 12 CPUs
+for the compilers it was +2.1 % here). (By itself this server has a slower rhythm now and then, 7.8 ms per step; the quick steps are compared.) The first
+token after 249 to 266 ms alone, 223 to 270 ms beside it. Half of the one-card jobs computed 0.9 s after their launch, the last 42 s after. A command never seen
+before, in a container just started, had one of the server's cards after 32 s; 30 s is how long the server has to be idle.
 
 A lower CPU priority (`cpu.idle`) made no difference at all: what is short is not CPU time.
 
-*In the scenarios.* s16: a program that hands its card new work all the time took 14 % longer per step while
-four containers compiled, and 0.2 % longer with the rule for the CPUs; the others stood back 10 ms after it had gone on. s18: a
-small server on eight cards computed 12 times for 3 seconds with 14 seconds of nothing in between; while 111 one-card
-jobs used its cards in the pauses, four containers compiled and one job was stuck, its step took 0.1 % shorter than when
-it was alone, and the first step after each pause at most 15 ms. The one-card jobs waited 2.0 seconds from
-their launch to their first step (half of them), 12 seconds at most.
+*In the scenarios.* s16: a program that hands its card new work all the time took 15 % longer per step while
+four containers compiled, and 0.4 % longer with the rule for the CPUs; the others stood back 22 ms after it had gone on. s18: a
+small server on eight cards computed 12 times for 3 seconds with 14 seconds of nothing in between; while 118 one-card
+jobs used its cards in the pauses, four containers compiled and one job was stuck, its step took 0.2 % shorter than when
+it was alone, and the first step after each pause at most 47 ms. The one-card jobs waited 1.4 seconds from
+their launch to their first step (half of them), 16 seconds at most.
 
 *Cards together or not at all.* Two days of real use (9,981 jobs, 5,353 of them on several cards), replayed
 eight times with the pauses changed a little: before, 32 to 55 jobs sat on some of their cards for more than

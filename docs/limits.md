@@ -66,6 +66,12 @@ processes in the container, changed files and program output are identical. The 
     process, what its program used last time (in this container, if it was seen there). A job
     whose processes come for more cards than that gets none of them until all are free. Only a job
     that takes a further card later, while it is on its first ones, holds those while it waits.
+  - *One process that copies straight from one card to another* - a model spread over two cards with
+    `device_map`, `b.copy_(a)` from `cuda:0` to `cuda:1` - takes all cards: at its first such copy the ROCm
+    runtime creates queues on every card the process can see, and takes some 500 MB there (ROCm 7.2, with
+    HotDesk or without it). It waits for those that others are on, with its own in its hands. Say in the command
+    how many it may see - `HIP_VISIBLE_DEVICES=0,1`, counted from 0, whichever cards these turn out to be - and
+    it takes no more. One process per card, as `torchrun` and model servers do it, is not affected.
   - A program that starts several processes which all initialise the GPU runtime looks like a
     job of as many cards the first time it is seen - also when none of them uses a card (eight
     parallel compile processes that call `torch.cuda.is_available()`). If fewer cards are free

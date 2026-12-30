@@ -29,6 +29,9 @@ The GPUs of this machine are shared with other agents. Nothing is installed for 
 not coordinate with anybody:
 - Do not pick cards. Use card 0 (or cards 0..k-1 when a command needs k cards). You are given
   free cards when there are any; your "card 0" is not somebody else's "card 0".
+- When one process uses several cards and copies between them (a model spread with `device_map`),
+  put `HIP_VISIBLE_DEVICES=0,1` in front of the command (as many as it needs). Without that its
+  first such copy takes every card of the machine.
 - When the cards are taken, a command simply waits and continues by itself - where it first
   touches the GPU, which may be the import of a GPU library or a harmless-looking question such
   as "how many cards are there". The same command therefore sometimes takes longer. That is
