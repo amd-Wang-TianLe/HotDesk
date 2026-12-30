@@ -46,7 +46,7 @@ docker run --security-opt seccomp=/run/hotdesk/seccomp.json ...     # instead of
 | **Asking about the cards** | Queries never queue. Cards used by other agents or containers look idle (utilisation, memory in use, power, clocks, process list); an agent sees its own jobs as they are. A program asking "how much memory is left" gets the amount it will find when it is on the card. |
 | **Cards whose job does nothing** | A job that computes keeps its card for as long as it computes. A card nothing has moved on for 30 seconds is lent to a waiting job that fits into the memory that is left. The owner goes first: when it launches something, the borrower's work is taken off the card within about 10 ms (not killed, no signal) and goes on when the owner is quiet again or has left. |
 | **Stuck jobs** | A job whose kernels wait on their cards for something that never comes, and that has got nowhere at all for a minute, is taken off its cards in the same way while somebody waits for them, and put back afterwards. |
-| **CPUs** | While a job computes that has done so for a minute already, the managed containers that are not using a card share a twentieth of the CPUs, so that what they compile does not slow it down. |
+| **CPUs** | While a job computes that has done so for a minute already, the managed containers that are not using a card share a thirtieth of the CPUs, so that what they compile does not slow it down. |
 
 The last three only matter next to long-running work; what they do to a server and to its neighbours, with
 numbers: [Long-running services](long-services.md).

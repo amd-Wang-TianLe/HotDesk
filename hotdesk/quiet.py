@@ -170,7 +170,7 @@ class Fence:
         self.apart: set = set()                       # those that were given CPUs of which none is ours: they stay where they are
 
     def use(self, cpus: set) -> None:
-        """The CPUs from now on (containers that are confined already follow at their next confine())."""
+        """The CPUs from now on (containers that are confined already are moved at their next confine())."""
         self.cpus = format_cpus(cpus)
 
     def _save(self) -> None:
@@ -192,6 +192,10 @@ class Fence:
         """True when the container is confined now. The old value is on disk before anything is changed."""
         f = cg + "/cpuset.cpus"
         now, was = self.read(f), self.was.get(cg)
+        if was is not None and now == was[2] != self.share(was[0]):
+            self.release(cg)                          # the CPUs of those who stand back have changed: what it had first, then the new ones.
+            now, was = self.read(f), None             # (it may have none of them, the write may fail, we may be killed half-way: whatever
+                                                      # happens, nobody is left with a list that nobody knows to be ours)
         if was is None or now != was[2]:              # not confined yet - or somebody has given it other CPUs since (`docker update`):
             if not now and not os.path.exists(f) and self.read is _read:       # then those are its own from now on
                 self.was.pop(cg, None)
@@ -440,12 +444,13 @@ def who(d: str, proc: str = "/proc") -> tuple:
 
 
 def background(cpus: int) -> int:
-    """How many of a machine's CPUs the containers that have to stand back may use together (see Fence): a twentieth. What they
+    """How many of a machine's CPUs the containers that have to stand back may use together (see Fence): a thirtieth. What they
     cost their neighbours most is the clock: a socket runs the slower the more of its cores are awake. Compilers on 28 of 224 CPUs,
     fourteen cores of one socket, brought the threads of an 8-card server there from 3.3 to 3.0 GHz and its steps were 4 % longer;
-    on 16 CPUs 1.9 %, on 14 0.8 %, on 12 0.5 %, on 8 no more than it varies by itself. With other things running on the machine as
-    well the clock is down already: then 28 more cost 1 % only, which is how the first version came to have an eighth."""
-    return max(4, cpus // 20) if cpus >= 32 else 0
+    on 12 CPUs 0.5 to 2.8 %, on 8 0.6 to 1.5 %: it depends on where the kernel has put the server's threads, so one start of the server says
+    little (the first one measured had 0.5 % on 12). With other things running on the machine as well the clock is down already:
+    then 28 more cost 1 % only."""
+    return max(4, cpus // 30) if cpus >= 32 else 0
 
 
 ELSE = "commands that had ended before they could be looked at (or the kernel's own work)"
@@ -467,6 +472,40 @@ def used_cores(before: dict, after: dict, seconds: float, root: str = ROOT) -> d
     return out
 
 
+class Stretch:
+    """Somebody has used CPUs without a longer pause, and for much the same all the time."""
+
+    def __init__(self, t0: float):
+        self.t0, self.t1, self.s, self.core_s, self.most = t0, t0, 0.0, 0.0, 0.0
+        self.by: dict = {}                            # program -> [core-seconds while it was the one that used most, the most cores then, its name then]
+        self.tail: tuple = ()                         # the last reading, when it was much less than usual and somebody else's
+
+    def add(self, t: float, seconds: float, c: float, program: str, sign: int = 1) -> None:
+        """sign -1: the last reading is none of this stretch after all."""
+        self.t1, self.s, self.core_s, self.most = t if sign > 0 else t - seconds, self.s + sign * seconds, self.core_s + sign * c * seconds, max(self.most, c)
+        e = self.by.setdefault(self.bare(program), [0.0, 0.0, program])
+        e[0] += sign * c * seconds
+        if c > e[1]:
+            e[1], e[2] = c, program
+
+    @staticmethod
+    def bare(program: str) -> str:
+        return re.sub(r" x\d+$", "", program)
+
+    def program(self) -> str:
+        """What used most of all this."""
+        return max(self.by.values())[2] if self.by else ""
+
+    def change(self, c: float, program: str) -> int:
+        """Is this something else than the stretch has been about - another program, and at least twice or half as much? 1: something bigger
+        begins, -1: it has ended. (A login session holds everything somebody runs: two minutes of a benchmark on 16 cores were one line
+        with the hour of small things around them.)"""
+        usual, now = self.core_s / self.s if self.s else c, self.program()
+        if not program or not now or self.bare(program) == self.bare(now) or abs(c - usual) < 4.0 or max(c, usual) < 2 * min(c, usual):
+            return 0
+        return 1 if c > usual else -1
+
+
 class Ledger:
     """Who used how many cores during a stretch of time in which a job computed. add() once per reading."""
 
@@ -474,8 +513,7 @@ class Ledger:
 
     def __init__(self, t0: float, noise: float):
         self.t0, self.noise = t0, noise               # fewer cores than this are not worth a line
-        self.by: dict = {}                            # name -> its stretches: [first seen, last seen, seconds, core-seconds, most cores,
-                                                      #                         the program that ran then]
+        self.by: dict = {}                            # name -> its stretches
         self.seconds = 0.0
         self.fenced = 0.0                             # the most cores used at once by those who were told to stand back
 
@@ -484,21 +522,29 @@ class Ledger:
         self.seconds += seconds
         for name, c in cores.items():
             if c >= self.noise:
-                rows = self.by.setdefault(name, [])
-                if not rows or t - seconds - rows[-1][1] > self.APART_S:
-                    rows.append([t - seconds, t, 0.0, 0.0, 0.0, ""])
-                e = rows[-1]
-                if c > e[4]:
-                    e[4], e[5] = c, (programs or {}).get(name, "")
-                e[1], e[2], e[3] = t, e[2] + seconds, e[3] + c * seconds
+                rows, now = self.by.setdefault(name, []), (t, seconds, c, (programs or {}).get(name, ""))
+                e = rows[-1] if rows and t - seconds - rows[-1].t1 <= self.APART_S else None
+                change = e.change(c, now[3]) if e is not None else 0
+                if e is None or change > 0 or (change < 0 and e.tail):
+                    tail = e.tail if e is not None and change < 0 else ()
+                    if tail:                          # (much less twice running: that is something else, and it began with the reading before)
+                        e.add(*tail, sign=-1)
+                        e.tail = ()
+                    e = Stretch(t - seconds - (tail[1] if tail else 0.0))
+                    rows.append(e)
+                    if tail:
+                        e.add(*tail)
+                else:                                 # (once: it has ended somewhere in these seconds, whoever is left there now. Compilers
+                    e.tail = now if change < 0 else ()      # that stopped were followed by a line "docker-init: 6 cores")
+                e.add(*now)
         if sum(map(len, self.by.values())) > self.MOST:   # a service that runs for days: the smallest half goes
-            least = sorted(e[3] for rows in self.by.values() for e in rows)[self.MOST // 2]
-            self.by = {n: r for n, r in ((n, [e for e in rows if e[3] > least or e[1] == t]) for n, rows in self.by.items()) if r}
+            least = sorted(e.core_s for rows in self.by.values() for e in rows)[self.MOST // 2]
+            self.by = {n: r for n, r in ((n, [e for e in rows if e.core_s > least or e.t1 == t]) for n, rows in self.by.items()) if r}
 
     def summary(self, most: int = 12, latest: int = 0) -> list:
         """[{"who", "from", "to", "s", "cores", "most"}], the biggest first; empty: the stretch was clean. ``latest``: so many
         of those that were seen last are in it however small they are."""
-        rows = sorted(({"who": n + (f": {e[5]}" if e[5] else ""), "from": round(e[0], 1), "to": round(e[1], 1), "s": round(e[2], 1), "cores": round(e[3] / e[2], 1), "most": round(e[4], 1)}
+        rows = sorted(({"who": n + (f": {e.program()}" if e.program() else ""), "from": round(e.t0, 1), "to": round(e.t1, 1), "s": round(e.s, 1), "cores": round(e.core_s / e.s, 1), "most": round(e.most, 1)}
                        for n, rows in self.by.items() for e in rows), key=lambda x: -x["cores"] * x["s"])
         late = sorted(rows[most:], key=lambda x: -x["to"])[:latest] if latest else []
         return rows[:most] + late

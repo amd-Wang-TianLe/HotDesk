@@ -638,7 +638,7 @@ pass_(0.5)
 v.refuse = set()
 pass_(0.5)
 check("the debugger leaves: both are back at once and answer - it was not put back in vain", v.host[(1, 0x1000)] == word(1, 1) and v.off == {3}, str((v.off, d.owed, d.asked_back)))
-from hotdesk.progress import Shared, read_places            # noqa: E402
+from hotdesk.progress import Shared, Track, read_places            # noqa: E402
 import ctypes                                               # noqa: E402
 s, buf = Shared(), ctypes.create_string_buffer(b"x" * 4096)
 s.note(os.getpid(), ctypes.addressof(buf), 4096)
@@ -1315,6 +1315,13 @@ check("... for as long as it computes", set(confined) == {"/cg/box1", "/cg/box2"
 v.p[(1, 100)][0], v.p[(1, 100)][4] = 0, v.p[(1, 100)][3]
 calm(8, lambda: None)
 check("(quiet again: they have them again, and what it launched last is no news)", not confined and quick(3) is None, str(confined))
+d.tracks[(S, 100)] = Track(clock[0])                        # it hangs, and has just been let back onto its card for another look
+v.p[(1, 100)][0], v.p[(1, 100)][4] = 100, v.p[(1, 100)][3] - 1
+hit = set()
+calm(4, lambda: hit.update(confined))
+check("something of it is on the card and does not move: that is not computing, nobody has to stand back", not hit, str(hit))
+v.p[(1, 100)][0], v.p[(1, 100)][4] = 0, v.p[(1, 100)][3]
+calm(8, lambda: None)
 calm(2, computes)
 d.front = types.SimpleNamespace(containers=lambda: ["box1", "box2", "?"])
 calm(1, computes)
@@ -1346,8 +1353,10 @@ ask(d, B, 2, 100)
 go(d, 32)
 v.set(2, 100, units=5, mem=15 * GB)
 d.queues.at[1] = {(100, 4096, 4104)}
+d.busy_s.update({S: 500.0, B: 7.0})
 n = replaced(d, v)
 check("a new daemon knows who is whose guest", on(n, 100) == {"server": LENT, "small": ACTIVE}, str(on(n, 100)))
+check("... and for how long who has computed: the others stand back for it at once, not after another minute", n.busy_s.get(S) == 500.0 and n.busy_s.get(B, 0) < n.cfg.calm_after_s, str(n.busy_s))
 check("... and where the processes keep the positions of their queues", n.queues.at == {1: {(100, 4096, 4104)}}, str(n.queues.at))
 go(n, 1)
 v.p[(1, 100)][3] += 1

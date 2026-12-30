@@ -13,7 +13,6 @@ of the default minute.)
   E  a container whose job is a guest on somebody's card and waits for its turn is confined like the others while the owner computes
   F  a job that has computed for long pauses, and goes on: the others stand back at once
 """
-import json
 import os
 import statistics as st
 import sys
@@ -24,7 +23,7 @@ from lib import HD, Bench, sh  # noqa: E402
 
 b = Bench("s16_quiet", "旁边在编译：护住正在卡上算的任务，记下谁占了多少核")
 ALL = os.cpu_count()
-ON, OFF, TURNS = 6.0, 5.0, 5                                # seconds of compiling, of pause; how often
+ON, OFF, TURNS = 12.0, 5.0, 5                               # seconds of compiling (on a few CPUs a hundred compilers need that to get something done), of pause; how often
 CALM = ("--calm-after-s", "3")
 
 

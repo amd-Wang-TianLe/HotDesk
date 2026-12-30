@@ -372,14 +372,25 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
     8-card server loses next to compilers is memory bandwidth and cache, not cores: with separate cores but on both sockets
     it was still 5 % slower next to 16 of them, on one socket 2 %, with the smallest resctrl share on top 0.4 %. And the clock: with
     nothing else on the machine 28 CPUs' worth of compilers under all these limits still cost 4 %, because a socket runs the slower the more
-    of its cores are awake; 12 cost 0.5 % (`quiet.background`). Measure such things on a quiet machine: with other work there the clock is
-    down already, and the same 28 seemed to cost 1 %. The same
+    of its cores are awake; 12 cost 0.5 to 2.8 %, 8 0.6 to 1.5 % (`quiet.background`). Measure such things on a quiet machine: with other work
+    there the clock is down already, and the same 28 seemed to cost 1 %. And at several starts of the server: where the kernel puts its threads
+    changes from start to start, and 12 CPUs, 0.5 % at the first one, were 2.8 % at another - after that default had been released. The same
     limits cost the compilers about half as much time again, which is why short tests do not trigger them.
     - What counts is the time with kernels running, not the time a job has the card (loading would count): busy units whenever we look, or
       a thousand launches since the last look. A job that hands its card one short kernel after the other has none there at most looks,
       and is the one that needs its CPUs most: with the units alone `s16_quiet` found nobody confined for it.
+    - A stuck job that is let back for another look is not computing (`Track.went`): nothing has moved. The first look at a job is no sign of
+      life. And a new daemon knows who has computed for long already (`save_books`), or everybody would compile next to a server for a minute
+      each time the daemon is replaced.
     - They stand back when the job goes on, not at the next look at the cards (`wakes`, `long_ones`): prefill takes a quarter of a second.
       So they can also have their CPUs back soon after it has stopped (`CALM_LINGER_S`).
+    - On which socket they stand back does not matter much where a job uses both. "Not where the process sits that hands out the steps of a server"
+      was tried and taken out again: what looked like it was that process itself moving to the other socket, which changes a step by 1.8 % with nobody
+      compiling. Compare such things with the server's processes pinned, or not at all. Fewer than 8 of 224 CPUs did not help either.
+    - Whoever is moved to other CPUs is let go first (`Fence.confine`). The first version wrote the new list over ours, and a container with a
+      list of its own of which nothing was left on the other socket kept the narrow one for good, with nobody who knew that it was ours.
+    - A card that comes back to its owner because a guest has left is no sign that the owner computes (`wakes` is called where a launch was
+      seen): next to a stuck job that was let back every few seconds everybody else had few CPUs for half of the time.
     - On those few CPUs whoever only compiles comes last (`Fence.weigh`: `cpu.weight` 1 as long as the container has no job for a card). Without
       that a small job that had computed for 14 s needed 40 s to end, among 112 compilers on 12 CPUs, with its memory on the card (`s18_mixed`).
     - `cpuset.cpus` of a cgroup with processes in it cannot be emptied again once it has been set (ENOSPC): write back what

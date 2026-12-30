@@ -353,7 +353,6 @@ class Daemon:
                     self.had[(first, kw["card"])] = self.held_by(first, kw["card"])
         if ev == "returned":                            # it uses its card again: whether it is lent to anybody is asked anew next time
             self.open_to_all.discard((kw.get("job"), kw.get("card")))
-            self.wakes(kw.get("job"), time.monotonic())
         if ev == "card_free":                           # the job left this card: forget what we watched of it there
             on = (kw.get("job"), kw.get("card"))
             self.act.pop(on, None)
@@ -2327,7 +2326,7 @@ class Daemon:
         for c, pres in self.policy.present.items():
             if pres:
                 cards[str(c)] = [[sorted(p.pids), p.state, self.off[(k, c)]["why"] if (k, c) in self.off else "", round(p.since, 3),
-                                  self.off[(k, c)]["at"] if (k, c) in self.off else None] for k, p in pres.items()]
+                                  self.off[(k, c)]["at"] if (k, c) in self.off else None, int(self.busy_s.get(k, 0.0)) // 10 * 10] for k, p in pres.items()]
         born = lambda p: self.born.get(p) or self.born.setdefault(p, gpupause.start_time(p))      # noqa: E731
         mark, now = (self.shared.noted, frozenset(self.members)), time.monotonic()
         if self.books_shared[0] != mark and (now - self.t_shared_books >= 1.0 or self.stopping):      # (can be ten thousand places: once a second, and only
@@ -2375,6 +2374,8 @@ class Daemon:
                 if key is None:
                     continue
                 pres[key].since = min(pres[key].since, since)
+                if len(more) > 1:                       # one that had computed for long goes on being one (see calm)
+                    self.busy_s[key] = max(self.busy_s.get(key, 0.0), float(more[1]))
                 if why == "stuck":
                     stuck.setdefault(key, []).append(int(c))
                     at[(key, int(c))] = tuple(more[0] or ()) if more else ()
@@ -2723,6 +2724,7 @@ class Daemon:
                 self.make_room(k, card)
         self.policy.set_state(key, card, ACTIVE)
         self.tracks[(key, card)] = Track(now)
+        self.wakes(key, now)
 
     def stop_there(self, key: tuple, card: int, now: float) -> bool:
         """Make a job stop on a card where somebody else goes first: its work is taken off it. When that cannot be done - a
@@ -2849,7 +2851,7 @@ class Daemon:
     def computing(self, now: float) -> set:
         """Jobs that are computing on a card, or were a moment ago."""
         here = lambda k, c: (k, c) not in self.off and self.policy.present[c].get(k) is not None and self.policy.present[c][k].state == ACTIVE      # noqa: E731
-        return {k for (k, c), t in self.tracks.items() if now - t.moved < CALM_LINGER_S and t.looks > 1 and k in self.policy.jobs and here(k, c)} \
+        return {k for (k, c), t in self.tracks.items() if now - t.moved < CALM_LINGER_S and t.went and k in self.policy.jobs and here(k, c)} \
             | {k for k, t in self.woke.items() if now - t < CALM_LINGER_S and k in self.policy.jobs and any(here(k, c) for c in self.policy.jobs[k].cards)}
 
     def wakes(self, key: tuple, now: float) -> None:

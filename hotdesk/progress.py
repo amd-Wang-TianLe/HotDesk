@@ -220,6 +220,7 @@ class Track:
         self.seen = None                              # the readings of the last look
         self.waves = False                            # it has something on the card right now
         self.looks = 0
+        self.went = False                             # something has moved since the first look (that one moves nothing: there is nothing to compare with)
 
     def look(self, now: float, positions: tuple, units: int, copied: int, memory: int, traffic: int) -> None:
         """units: compute units its processes occupy; copied: the driver's copy counters; memory: card memory it holds;
@@ -230,7 +231,7 @@ class Track:
         if self.seen is None:
             self.moved = now - (self.before if self.waves else 0.0)
         elif sig != self.seen or (traffic > 0 and self.waves):      # (with nothing on the card it is somebody else's
-            self.moved = now                          # traffic: a borrower's, or the driver clearing what one has left)
+            self.moved, self.went = now, True         # traffic: a borrower's, or the driver clearing what one has left)
         self.seen = sig
 
     def still_for(self, now: float) -> float:

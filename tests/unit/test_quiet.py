@@ -111,7 +111,18 @@ f.confine("/cg/own")
 f.use({2, 6})
 f.confine("/cg/own")
 check("other CPUs from now on: who is confined already follows", files["/cg/own/cpuset.cpus"] == "2,6")
+f.use({3, 7})
+f.confine("/cg/own")
+check("... again", files["/cg/own/cpuset.cpus"] == "3,7" and f.was["/cg/own"][0] == "2-8", str((files["/cg/own/cpuset.cpus"], f.was)))
+f.use({0, 1})                                               # none of them is one of its own
+f.confine("/cg/own")
+check("... to CPUs of which it was given none: it has its own list again, and is known as one that cannot stand back", files["/cg/own/cpuset.cpus"] == "2-8" and "/cg/own" not in f.was and f.apart == {"/cg/own"},
+      str((files["/cg/own/cpuset.cpus"], f.was, f.apart)))
+f.use({3, 7})
+f.confine("/cg/own")
+f.weigh("/cg/own", True)
 f.release_all()
+check("... and there is nothing left of all this", files["/cg/own/cpuset.cpus"] == "2-8" and not f.asked(), files["/cg/own/cpuset.cpus"])
 
 me = os.getpid()                                           # an old kernel: what a program has chosen itself is lost when its container's CPUs change
 may = os.sched_getaffinity(0)
@@ -235,6 +246,21 @@ s = g.summary()
 check("who disturbed, from when to when, with how many cores", s == [{"who": "make", "from": 100.0, "to": 110.0, "s": 10.0, "cores": 30.0, "most": 40.0}], str(s))
 g.add(400.0, 5.0, {"make": 8.0})
 check("somebody who comes back minutes later is a line of its own (when was it?)", [(x["from"], x["to"], x["cores"]) for x in g.summary()] == [(100.0, 110.0, 30.0), (395.0, 400.0, 8.0)], str(g.summary()))
+g = q.Ledger(0.0, noise=1.0)                               # a login session: small things all the time, and a benchmark in between
+for n, (c, prog) in enumerate([(3.0, "node x40"), (2.0, "python3 x9"), (3.5, "node x41"), (19.0, "bench16 x16"), (18.0, "bench16 x15"), (3.0, "node x40"), (5.0, "git x3"), (2.0, "node x40")]):
+    g.add(5.0 * (n + 1), 5.0, {"somebody's session": c}, {"somebody's session": prog})
+rows = sorted(g.summary(), key=lambda x: x["from"])
+check("who computes a lot for a while in a session where small things go on all the time has a line of his own", [(x["who"].split(": ")[1], x["from"], x["to"]) for x in rows]
+      == [("node x41", 0.0, 15.0), ("bench16 x16", 15.0, 25.0), ("git x3", 25.0, 40.0)] and rows[1]["cores"] == 18.5, str(rows))
+g = q.Ledger(0.0, noise=1.0)                               # a container that compiles and stops: what is left there at the last reading is not who did it
+for n, (c, prog) in enumerate([(17.0, "cc1plus x22"), (23.5, "cc1plus x22"), (20.7, "cc1plus x21"), (5.8, "docker-init")]):
+    g.add(5.0 * (n + 1), 5.0, {"loud": c}, {"loud": prog})
+check("compilers that have stopped: one line, with their name", g.summary() == [{"who": "loud: cc1plus x22", "from": 0.0, "to": 20.0, "s": 20.0, "cores": 16.8, "most": 23.5}], str(g.summary()))
+g = q.Ledger(0.0, noise=1.0)                               # the first reading of something big has only a part of it
+for n, (c, prog) in enumerate([(3.0, "node x40"), (3.0, "node x40"), (5.0, "bench16 x16"), (19.0, "bench16 x16"), (6.0, "node x40"), (19.0, "bench16 x16"), (18.0, "bench16 x16")]):
+    g.add(5.0 * (n + 1), 5.0, {"s": c}, {"s": prog})
+rows = sorted(g.summary(), key=lambda x: x["from"])
+check("... and when it begins between two readings; less for once does not end it", [(x["who"], x["from"], x["to"]) for x in rows] == [("s: node x40", 0.0, 15.0), ("s: bench16 x16", 15.0, 35.0)], str(rows))
 g = q.Ledger(0.0, noise=1.0)
 for n in range(3000):                                     # a service that runs for days next to somebody who comes and goes
     g.add(5.0 + 100.0 * n, 5.0, {"make": 2.0 + (n == 1500) * 50, f"job{n}": 1.5})
