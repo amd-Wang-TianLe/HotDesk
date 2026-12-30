@@ -55,7 +55,7 @@ case "${1:-}" in
     inside bash -c 'mkdir -p "$RUN/prebuilt" && cp "$RUN"/build/co_loader "$RUN"/build/lcg_prebuilt.co "$RUN"/build/rawdoor "$RUN/prebuilt/"'
     ;;
   unit)
-    inside bash -c 'for t in jobs policy looks viewfs selfcheck load order start churn view_restart progress quiet beside lend lend_random status pause view_detach gpupause; do printf "%-12s " $t; python3 tests/unit/test_$t.py 2>&1 | tail -1; done'
+    inside bash -c 'for t in jobs policy looks viewfs selfcheck load order start churn view_restart progress quiet beside lend lend_random status set pause view_detach gpupause; do printf "%-12s " $t; python3 tests/unit/test_$t.py 2>&1 | tail -1; done'
     ;;
   run)
     shift

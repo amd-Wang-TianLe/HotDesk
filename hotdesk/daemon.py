@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from . import gpupause, pause, quiet, seccomp
 from .devices import amd_kfd as kfd
 from . import viewfs
-from .jobs import HOLDERS, Recognizer, cards_said, container_name, container_of, descendants, dumping_core, memory_said, name_of
+from .jobs import HOLDERS, Recognizer, also_says, cards_said, container_name, container_of, descendants, dumping_core, memory_said, name_of
 from .keeper import SPIN_S, Front
 from .policy import ACTIVE, LENT, Policy
 from .progress import Queues, Shared, Track, stuck_for
@@ -54,6 +54,7 @@ ROOM_S = 0.05                      # for how long the answer to "does this job f
 MEM_RUNS, MEM_SEEN = 50, 5         # a program's memory: the last so many runs are remembered; so few say nothing about a new command
 SEEMS_S = 3.0                       # a process from before our time that only has memory on a card, no queue, and does not wait at its door for so long: it is on it
 SETTLED_S = 120.0                  # a job never seen before that has been on its card this long has the memory it wants
+REST_S = 30.0                       # a guest that was interrupted goes on when it has been quiet for this long, also with --lend-after-s 0
 CALM_LINGER_S = 2.0                # a job that computed this short a time ago still counts as computing (CPUs, see calm; it is looked at once a
                                    # second, and when it goes on that is seen at once, see wakes)
 ACCOUNT_S = 5.0                    # how often the CPU use of everybody else is read while a job computes
@@ -116,6 +117,9 @@ class Config:
     start_age_s: float = 0.0            # a job that has waited this long at its start is not delayed by later ones any more
     reserve: tuple = ()                 # positions of cards that are given to nobody (a card with memory errors, a card kept
                                         # for something else): never handed out, last in every job's card order
+    cards_word: tuple = ()              # more names of options that say in a command how many cards it uses ...
+    memory_word: tuple = ()             # ... and which share of a card's memory it takes (0 ... 1)
+    server_mem_pct: float = 90.0        # ... taken for one that says over how many cards it spreads a model and nothing about memory
 
 
 def _container(pid: int) -> str:
@@ -171,6 +175,7 @@ class Daemon:
         self.policy = Policy([c["gpu_id"] for c in self.cards], cfg.settle_s, cfg.deadlock_s, log=self.event)
         self.policy.usual, self.policy.typical, self.policy.room, self.policy.halted = self.usual_of, self.typical, self.may_join, self.halted
         self.recog = Recognizer(extra_regex=cfg.harness)
+        also_says(cfg.cards_word, cfg.memory_word, cfg.server_mem_pct / 100)
         self.poll = select.poll()
         self.front = Front(cfg.keeper_socket)         # the keeper holds the descriptors and receives the calls
         self.front.connect()
@@ -1582,7 +1587,7 @@ class Daemon:
             self.event("unknown_caller", pid=pid, card=card)
             seccomp.let_continue(fd, n.id)
             return
-        if card in self.reserved:
+        if card in self.reserved and not self.policy.holds(job.key, card):      # (`hotdesk set` can reserve a card that somebody is on: that job keeps it)
             # A card that is given to nobody never becomes free. Parked, the call would wait for ever and the job with
             # it - with its other cards in its hands (a job on all cards of a machine that has one reserved, "cards
             # 4,5,6,7", cuda:7). The call fails instead, at once: the program says it could not use that card.
@@ -1951,9 +1956,12 @@ class Daemon:
         return t is not None and self.cfg.lend_after_s > 0 and not t.waves and t.still_for(now) >= self.cfg.lend_after_s
 
     def resting(self, key: tuple, card: int, now: float) -> bool:
-        """The same for a job somebody waits for whose work it has interrupted (also when only the older rule lends cards)."""
-        t, after = self.tracks.get((key, card)), self.cfg.lend_after_s or self.cfg.idle_lend_s
-        return t is not None and after > 0 and not t.waves and t.still_for(now) >= after
+        """The same for a job somebody waits for whose work it has interrupted. (Also when only the older rule lends cards: that one is on
+        the card already and can be taken off again at any time, it need not wait for ten minutes of quiet once more - where it can. And when
+        nothing is lent any more, `hotdesk set`: who was on a card goes on some day.)"""
+        t, older = self.tracks.get((key, card)), self.cfg.idle_lend_s or 600.0
+        after = self.cfg.lend_after_s or (min(older, REST_S) if self.can_take_off else older)
+        return t is not None and not t.waves and t.still_for(now) >= after
 
     def away(self, key: tuple, card: int, now: float) -> bool:
         """The job does not use this card now: it has been quiet there for a while, or cannot run because its processes are off

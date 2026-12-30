@@ -15,7 +15,7 @@ the GPU parts of `/sys` in each managed container. Nothing runs inside the conta
 
 ```
 hotdesk/
-  __main__.py     command line: up | keeper | viewer | daemon | profile | status | load | quiet | cards
+  __main__.py     command line: up | set | keeper | viewer | daemon | profile | status | load | quiet | cards
   keeper.py       holds the seccomp notify fds, forwards parked calls to the daemon (no policy in it)
   daemon.py       everything that decides: the gate, card order per job, queries, lending, hand-over
   policy.py       who gets which card when          - pure bookkeeping, no I/O, time is passed in
@@ -35,7 +35,7 @@ hotdesk/
 bin/hotdesk       runs the command line from a checkout
 deploy/           hotdesk-container.sh (run as one container), hotdesk.service (systemd example)
 tests/unit/       no GPU needed: test_jobs, test_policy, test_looks, test_viewfs, test_selfcheck, test_load, test_order, test_start, test_view_restart,
-                  test_progress, test_quiet, test_beside, test_status, test_lend (jobs on a made-up machine, made_up.py: lending, stuck jobs, memory that does not fit),
+                  test_progress, test_quiet, test_beside, test_status, test_set (`up` and `set`, with stand-ins for the three parts), test_lend (jobs on a made-up machine, made_up.py: lending, stuck jobs, memory that does not fit),
                   test_lend_random (the same machine for made-up hours: jobs that compute, idle, get stuck, want more memory, are killed; daemons replaced,
                   debuggers attached; also fails when a card stays unused that somebody could use),
                   test_churn (made-up jobs through the daemon's start rules on a simulated clock); test_pause needs root + cgroup v2; test_gpupause needs root + the AMD driver (no card is used); test_view_detach needs root + the AMD driver's files (a real view, a real viewer);
@@ -64,7 +64,7 @@ docs/             user documentation (English), docs/zh-CN/ (Chinese), docs/img/
 ## Running the tests
 
 ```bash
-for t in jobs policy looks viewfs selfcheck load order start churn view_restart progress quiet beside lend lend_random status; do python3 tests/unit/test_$t.py | tail -1; done
+for t in jobs policy looks viewfs selfcheck load order start churn view_restart progress quiet beside lend lend_random status set; do python3 tests/unit/test_$t.py | tail -1; done
 bash tests/unit/test_ticket.sh                 # the queue ticket without cards: PASS / FAIL lines, about 25 s
 sudo python3 tests/unit/test_pause.py          # root + cgroup v2
 sudo python3 tests/unit/test_view_detach.py    # root + a machine with AMD GPUs
@@ -105,6 +105,8 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
    again. What cannot be saved: a program in the middle of reading the card list at the instant
    the viewer is killed. If keeper and daemon are gone together, GPU calls in managed containers
    fail - say so in the docs rather than hide it.
+   `hotdesk set` replaces the daemon to give it other options. `up` tries them and goes back to the old ones by itself (`cmd_up`): whoever
+   typed the command may be gone in the middle of it, and a daemon that never comes up holds every call of every container.
 3. **Nobody stays held, or off a card, without a daemon that remembers why.** The daemon thaws and
    puts back on exit, and does the same with leftovers at start (`pause.cleanup_leftovers`,
    `release_left_off`: who is off is in `off.json` BEFORE it is taken off). What cannot be seen from

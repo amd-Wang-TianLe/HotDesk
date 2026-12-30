@@ -61,7 +61,7 @@ before the older one's cards are free anyway, or if there will be enough cards f
   it was never known, in real use.)
 - *How many cards.* What the command says itself: `--tensor-parallel-size N`, `--tp N`,
   `--tp-size N` (times `--pipeline-parallel-size` / `--pp` and `--data-parallel-size` / `--dp` when they are
-  there), `--nproc-per-node N`, or the number of processes a launcher gave its workers
+  there), `--nproc-per-node N` (other names: `--cards-word`), or the number of processes a launcher gave its workers
   (`LOCAL_WORLD_SIZE`) - unless the same command has taken another number twice running. If it
   says nothing: what the same command used last time in this container (for a program never seen before:
   as many as `HIP_VISIBLE_DEVICES` and its like let it see, if that is not all of them, as a guess
@@ -127,7 +127,8 @@ card lent and go on using its others. Two rules, both only while somebody waits 
   rest of an idle job's card it would wait for as long as that job lives - so it waits up to a minute
   when another card is expected to be free that soon. Of several lent cards a job is shown the one
   with most memory left first. A command that says itself which share of a card it takes
-  (`--gpu-memory-utilization`, `--mem-fraction-static`; 90 % when it only says over how many cards it spreads a model)
+  (`--gpu-memory-utilization`, `--mem-fraction-static`; 90 % when it only says over how many cards it spreads a model; other
+  names: `--memory-word`)
   must find that much, whatever is known about it: with less such a program would not wait but stop with an error.
   5 % of the card (`--owner-spare-pct`; no more than half of what the owner leaves) is kept for its owner whatever the guests ask for: when it wants
   a few GB more, they are there. The card of a job never seen before is not lent before it has been

@@ -9,7 +9,22 @@ sudo bin/hotdesk up -- --idle-lend-s 0 --harness 'my_workflow\.py$'             
 bash deploy/hotdesk-container.sh -- --idle-lend-s 0 --harness 'my_workflow\.py$' # way one
 ```
 
-The full list: `bin/hotdesk daemon --help`.
+The full list: `bin/hotdesk daemon --help`. (More `docker run` options for HotDesk's own container, way one:
+`HOTDESK_DOCKER_ARGS="--ulimit core=1 --label owner=me" bash deploy/hotdesk-container.sh`.)
+
+They can be changed while HotDesk runs. Only the daemon is replaced, in one or two seconds; running jobs go on and calls that
+wait are kept:
+
+```bash
+sudo bin/hotdesk set -- --background-cpus 4      # on top of the options it has (way one: docker exec hotdesk python3 -m hotdesk set -- ...)
+sudo bin/hotdesk set                             # print them
+sudo bin/hotdesk set --reset                     # back to those `up` was started with
+```
+
+Options no daemon comes up with are taken back by `up`, whatever becomes of the command. What is changed counts for the jobs that are
+there as well - but a job on a card that becomes reserved keeps it, and one that waits for that card gets an error like everybody who
+touches a reserved one. `--no-view`, `--no-spread`, `--events` and the paths count from the start of `up` only. The next time all of HotDesk
+is started, what stands behind `up` counts again.
 
 | option | default | meaning |
 |---|---|---|
@@ -29,5 +44,8 @@ The full list: `bin/hotdesk daemon --help`.
 | `--start-wait-s` | 60 | a job is not shown the cards while fewer are free than it needs; it waits at its runtime start, holding nothing. A program known to use cards waits until there are enough; a program not seen before (or one that sometimes only asks about the cards) waits this many seconds at most, then its cards are fixed as before; a program known to only ask never waits. 0: nobody waits there - cards are fixed at the runtime start, free or not |
 | `--vram-budget-mb` | 64 | card memory a process may hold before it counts as using the card (runtime start-up) |
 | `--ignore-external` | off | hand out cards even when processes outside HotDesk use them |
+| `--cards-word NAME` | – | another option of your programs that says how many cards a command uses, next to `--tensor-parallel-size`, `--tp`, `--nproc-per-node` and the like (repeatable; `num-gpus` stands for `--num-gpus` and `--num_gpus`) |
+| `--memory-word NAME` | – | another option that says which share of a card's memory it takes (0 to 1), next to `--gpu-memory-utilization` and `--mem-fraction-static` (repeatable) |
+| `--server-mem-pct` | 90 | the share taken for a command that says over how many cards it spreads a model and nothing about memory |
 | `--reserve-cards` | none | positions of cards that are given to nobody, e.g. `3` or `3,7` (a card with memory errors, a card kept for something else): never handed out, last in every job's card order, shown as `reserved` by `hotdesk status`. Containers still see all cards; a call for a reserved card fails at once ("operation not permitted"), so a job that wants every card of the machine ends with an error there instead of waiting for ever - reserve a card only where no job needs them all |
 | `--settle` / `--deadlock` | 1 / 3 s | for how long after each card a multi-card job gets newcomers stand back (its other processes are on their way) / after how long two jobs waiting for each other are resolved |

@@ -1501,10 +1501,10 @@ for later in (True, False):
         check("... and then the next one that waits", on(d, 100) == {"server": LENT, "next": ACTIVE}, str(on(d, 100)))
     else:
         v.p[(1, 100)][:] = [0, 0, 10 * GB, 9, 9]
-        go(d, 95)
-        check("(only the older rule lends cards: the owner has been quiet for less than that)", v.off == {2})
+        go(d, 25)
+        check("(only the older rule lends cards: the owner has been quiet for less than half a minute)", v.off == {2})
         go(d, 10)
-        check("a guest under the older rule goes on when the owner has been quiet for as long as that takes", on(d, 100) == {"server": LENT, "small": ACTIVE} and v.off == set(), str((on(d, 100), v.off)))
+        check("a guest under the older rule goes on after half a minute as well: it can be taken off again at any time", on(d, 100) == {"server": LENT, "small": ACTIVE} and v.off == set(), str((on(d, 100), v.off)))
 
 # ---- a further process of a job that is off its card ---------------------------------------------------------------------
 d, v = machine()

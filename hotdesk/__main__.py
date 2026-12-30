@@ -1,6 +1,7 @@
-"""Command line:  python3 -m hotdesk <up | keeper | viewer | daemon | profile | status | load | quiet | cards> ...
+"""Command line:  python3 -m hotdesk <up | set | keeper | viewer | daemon | profile | status | load | quiet | cards> ...
 
   up        all of the below in one command (for running HotDesk as one service or one container)
+  set       other options for the daemon while it runs, nothing else is touched
   keeper    hold the containers' notification descriptors (root, on the host)
   viewer    serve the per-container views of the driver's card list (root, on the host)
   daemon    decide who gets which card (root, on the host; may be restarted at any time)
@@ -22,19 +23,24 @@ from . import profile as prof
 from .profile import DEFAULT_SOCKET
 
 
+def _config(a):
+    from .daemon import Config
+    return Config(socket=a.socket, keeper_socket=a.keeper_socket, viewer_socket=a.viewer_socket, spread=not a.no_spread,
+                  view=not a.no_view,
+                  state_dir=a.state_dir, events=a.events, settle_s=a.settle,
+                  deadlock_s=a.deadlock, vram_budget_mb=a.vram_budget_mb, harness=tuple(a.harness or ()),
+                  respect_external=not a.ignore_external, idle_lend_s=a.idle_lend_s,
+                  lend_max_mem_pct=a.lend_max_mem_pct, idle_cpu_pct=a.idle_cpu_pct, promise_s=a.promise_s,
+                  lend_after_s=a.lend_after_s, stuck_s=a.stuck_s, stuck_end_s=a.stuck_end_s, background_cpus=a.background_cpus,
+                  calm_after_s=a.calm_after_s, owner_spare_pct=a.owner_spare_pct,
+                  start_wait_s=a.start_wait_s,
+                  reserve=tuple(int(x) for x in a.reserve_cards.replace(",", " ").split()),
+                  cards_word=tuple(a.cards_word or ()), memory_word=tuple(a.memory_word or ()), server_mem_pct=a.server_mem_pct)
+
+
 def cmd_daemon(a) -> None:
-    from .daemon import Config, Daemon
-    cfg = Config(socket=a.socket, keeper_socket=a.keeper_socket, viewer_socket=a.viewer_socket, spread=not a.no_spread,
-                 view=not a.no_view,
-                 state_dir=a.state_dir, events=a.events, settle_s=a.settle,
-                 deadlock_s=a.deadlock, vram_budget_mb=a.vram_budget_mb, harness=tuple(a.harness or ()),
-                 respect_external=not a.ignore_external, idle_lend_s=a.idle_lend_s,
-                 lend_max_mem_pct=a.lend_max_mem_pct, idle_cpu_pct=a.idle_cpu_pct, promise_s=a.promise_s,
-                 lend_after_s=a.lend_after_s, stuck_s=a.stuck_s, stuck_end_s=a.stuck_end_s, background_cpus=a.background_cpus,
-                 calm_after_s=a.calm_after_s, owner_spare_pct=a.owner_spare_pct,
-                 start_wait_s=a.start_wait_s,
-                 reserve=tuple(int(x) for x in a.reserve_cards.replace(",", " ").split()))
-    Daemon(cfg).run()
+    from .daemon import Daemon
+    Daemon(_config(a)).run()
 
 
 def cmd_keeper(a) -> None:
@@ -49,6 +55,31 @@ def cmd_viewer(a) -> None:
     Viewer(a.viewer_socket, order).run()
 
 
+def _read_json(path: str) -> dict:
+    try:
+        with open(path) as f:
+            x = json.load(f)
+        return x if isinstance(x, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_json(path: str, d: dict) -> None:
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w") as f:
+        json.dump(d, f)
+    os.replace(tmp, path)
+
+
+def _runs(pid, part: str) -> bool:
+    """Is this process that part of HotDesk (up, daemon ...)?"""
+    try:
+        with open(f"/proc/{int(pid)}/cmdline", "rb") as f:
+            return f.read().split(b"\0")[1:4] == [b"-m", b"hotdesk", part.encode()]
+    except (OSError, ValueError, TypeError):            # (gone; no number at all: nothing was written down)
+        return False
+
+
 def cmd_up(a) -> None:
     """keeper + viewer + daemon under one parent. The daemon is restarted whenever it exits (that is
     always safe); the keeper and the viewer are the two small parts that must not go away."""
@@ -59,19 +90,68 @@ def cmd_up(a) -> None:
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     extra = [x for x in a.daemon_args if x != "--"]
     spec = {"keeper": ["keeper", "--socket", a.socket], "viewer": ["viewer"],
-            "daemon": ["daemon", "--socket", a.socket, "--state-dir", a.state_dir] + extra}
+            "daemon": ["daemon", "--socket", a.socket, "--state-dir", a.state_dir]}
     ready = {"keeper": "/run/hotdesk/keeper.sock", "viewer": "/run/hotdesk/viewer.sock", "daemon": os.path.join(a.state_dir, "status.json")}
     procs = {}
+    # What `hotdesk set` reads (only we write it), and what it asks for (only it writes that). We try the new options and go back to those
+    # from before ourselves: whoever typed the command may be gone in the middle of it.
+    told, asked = os.path.join(a.state_dir, "options.json"), os.path.join(a.state_dir, "options.new.json")
+    mine = {"by": os.getpid(), "up": extra, "now": extra, "answered": "", "ok": True}
+
+    def tell() -> None:
+        try:
+            _write_json(told, mine)
+        except OSError as e:                             # (a full disk: everything but `hotdesk set` works without it)
+            print(f"hotdesk: cannot write {told}: {e.strerror}", flush=True)
+
+    def wanted() -> dict:
+        x = _read_json(asked)
+        return x if x.get("id") and x["id"] != mine["answered"] else {}
+
+    def launch(name: str, more: list) -> bool:
+        """Start this part. Has it come up?"""
+        def stamp() -> float:
+            try:
+                return os.path.getmtime(ready[name])
+            except OSError:
+                return 0.0
+
+        t0, old = time.time(), stamp()
+        procs[name] = subprocess.Popen([sys.executable, "-m", "hotdesk"] + spec[name] + more, cwd=here)
+        while procs[name].poll() is None and time.time() - t0 < 15:
+            if stamp() not in (0.0, old) if name == "daemon" else stamp() >= t0 - 1:      # (the status that the daemon before it has written last is no sign)
+                return procs[name].poll() is None
+            time.sleep(0.05)
+        return False
 
     def start(name: str) -> None:
-        t0 = time.time()
-        procs[name] = subprocess.Popen([sys.executable, "-m", "hotdesk"] + spec[name], cwd=here)
-        while procs[name].poll() is None and time.time() - t0 < 15:
-            if os.path.exists(ready[name]) and os.path.getmtime(ready[name]) >= t0 - 1:
-                break
-            time.sleep(0.05)
+        new = wanted() if name == "daemon" else {}
+        if new:
+            opts = [str(x) for x in new.get("options") or []]
+            ok = launch(name, opts)
+            mine.update(answered=new["id"], ok=ok, now=opts if ok else mine["now"])
+            try:
+                if _read_json(asked).get("id") == new["id"]:
+                    os.unlink(asked)
+            except OSError:
+                pass                                     # (it has been answered, it is not tried again)
+            if ok:
+                print(f"hotdesk: daemon is up with other options: {' '.join(opts)}", flush=True)
+                return tell()
+            print(f"hotdesk: no daemon comes up with the options {' '.join(opts)}; back to those from before", flush=True)
+            if procs[name].poll() is None:
+                procs[name].kill()
+                procs[name].wait()
+        launch(name, mine["now"] if name == "daemon" else [])
         print(f"hotdesk: {name} " + ("is up" if procs[name].poll() is None else f"FAILED to start (exit {procs[name].returncode})"), flush=True)
+        if name == "daemon":
+            tell()
 
+    try:
+        os.unlink(asked)                                 # (left over from an `up` that is no more)
+    except OSError:
+        pass
+    tell()                                               # (somebody may ask before everything is up)
     stop = []
     when_told_to_end(lambda *_: stop.append(1))
     start("keeper")
@@ -82,8 +162,21 @@ def cmd_up(a) -> None:
     os.chmod(path, 0o644)
     start("daemon")
     print(f"hotdesk: start containers with  --security-opt seccomp={path}", flush=True)
+    ended = ""
     while not stop:
         time.sleep(0.5)
+        new = wanted()
+        if new and new["id"] != ended:                   # `hotdesk set` asks for other options: the next daemon starts with them
+            ended = new["id"]
+            if procs["daemon"].poll() is None:
+                procs["daemon"].terminate()
+                try:
+                    procs["daemon"].wait(10)
+                except subprocess.TimeoutExpired:
+                    pass
+            if procs["daemon"].poll() is not None and not stop:
+                start("daemon")
+                continue
         for name, p in list(procs.items()):
             if p.poll() is None or stop:                 # (told to stop: what has ended is not started again)
                 continue
@@ -103,6 +196,11 @@ def cmd_up(a) -> None:
     if managed:
         print(f"hotdesk: stopping while {managed} processes of managed containers exist. Until HotDesk runs again, GPU calls "
               f"in those containers fail and `docker exec` into them is refused; stop those containers first next time.", flush=True)
+    for f in (told, asked):
+        try:
+            os.unlink(f)
+        except OSError:
+            pass
     for name in ("daemon", "viewer", "keeper"):          # the daemon releases held jobs, the viewer takes its views out
         p = procs.get(name)
         if p is not None and p.poll() is None:
@@ -111,6 +209,65 @@ def cmd_up(a) -> None:
                 p.wait(15)
             except subprocess.TimeoutExpired:
                 p.kill()
+
+
+# What containers and the other two parts have been given when they were started, and where others look for the records.
+UP_ONLY = ("socket", "keeper_socket", "viewer_socket", "state_dir", "events", "no_view", "no_spread")
+
+
+def _in_short(args: list) -> tuple:
+    """Options of the daemon, each once and without those that say what holds anyway; and what they come to. (Ends with the parser's own
+    words when there is something wrong with them.)"""
+    p = parser()
+    a, out = p.parse_args(["daemon", *args]), []
+    for x in p.daemon._actions:
+        v = getattr(a, x.dest, x.default)
+        if x.dest != "help" and v != x.default:
+            out += [x.option_strings[0]] if x.const is True else [f"{x.option_strings[0]}={y}" for y in (v if isinstance(v, list) else [v])]
+    return out, a
+
+
+def cmd_set(a) -> None:
+    """Other options for the daemon of a HotDesk that runs (`up`). Only the daemon is replaced: running jobs go on, waiting calls are kept."""
+    import re
+    import shlex
+    told, asked = os.path.join(a.state_dir, "options.json"), os.path.join(a.state_dir, "options.new.json")
+    o, new, say = _read_json(told), [x for x in a.daemon_args if x != "--"], lambda x: shlex.join(x) or "none, everything as it comes"      # noqa: E731
+    if not _runs(o.get("by"), "up"):
+        old = next((p for p in os.listdir("/proc") if p.isdigit() and _runs(p, "up")), "")
+        sys.exit(f"hotdesk: the `up` that is running (process {old}) takes no options from here: it is from a version before this command. Its options "
+                 "can be changed when all of HotDesk is started the next time" if old else
+                 "hotdesk: no `up` is running. A daemon that was started by hand has the options it was started with")
+    have, before = _in_short(o["now"])
+    if not new and not a.reset:
+        print("options of the daemon: " + say(have))
+        return
+    want, after = _in_short((o["up"] if a.reset else o["now"]) + new)      # (of an option given twice the last one counts)
+    fixed = ["--" + x.replace("_", "-") for x in UP_ONLY if getattr(after, x) != getattr(before, x)]
+    if fixed:
+        sys.exit(f"hotdesk: {', '.join(fixed)}: only when all of HotDesk is started; nothing has been changed")
+    try:
+        _config(after)
+        for x in after.harness or ():
+            re.compile(x)
+        me = f"{os.getpid()}-{time.time():.3f}"
+        _write_json(asked, {"id": me, "options": want})
+    except (ValueError, re.error) as e:
+        sys.exit(f"hotdesk: {e}; nothing has been changed")
+    except OSError as e:
+        sys.exit(f"hotdesk: {asked}: {e.strerror}; nothing has been changed" + (" (root is needed)" if os.geteuid() else ""))
+    end = time.time() + 60
+    while time.time() < end and _runs(o["by"], "up"):
+        time.sleep(0.1)
+        x = _read_json(told)
+        if x.get("answered") == me:
+            if x.get("ok"):
+                print("hotdesk: a new daemon has taken over; its options: " + say(want))
+                return
+            sys.exit("hotdesk: no daemon comes up with these options (`up` has printed why); those from before count again: " + say(_in_short(x["now"])[0]))
+    if _read_json(asked).get("id") == me:
+        os.unlink(asked)
+    sys.exit("hotdesk: no answer from `up`. `hotdesk set` says what holds now")
 
 
 def cmd_profile(a) -> None:
@@ -295,7 +452,7 @@ def cmd_quiet(a) -> None:
             print(f"    ... and {e['more']} smaller stretches")
 
 
-def main() -> None:
+def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="hotdesk")
     sub = ap.add_subparsers(dest="cmd", required=True)
     u = sub.add_parser("up", help="keeper + viewer + daemon in one command; arguments after -- go to the daemon")
@@ -303,6 +460,11 @@ def main() -> None:
     u.add_argument("--state-dir", default="/run/hotdesk")
     u.add_argument("daemon_args", nargs=argparse.REMAINDER)
     u.set_defaults(fn=cmd_up)
+    t = sub.add_parser("set", help="other options for the daemon while HotDesk runs (started with `up`): arguments after --, on top of those it has; none = print them")
+    t.add_argument("--state-dir", default="/run/hotdesk")
+    t.add_argument("--reset", action="store_true", help="those that `up` was started with, and then the ones after --")
+    t.add_argument("daemon_args", nargs=argparse.REMAINDER)
+    t.set_defaults(fn=cmd_set)
     k = sub.add_parser("keeper", help="hold the containers' notification descriptors")
     k.add_argument("--socket", default=DEFAULT_SOCKET)
     k.add_argument("--keeper-socket", default="/run/hotdesk/keeper.sock")
@@ -311,7 +473,7 @@ def main() -> None:
     v.add_argument("--viewer-socket", default="/run/hotdesk/viewer.sock")
     v.add_argument("--default-order", default="", help="experiments: show every process this card order, e.g. 7,6,5,4,3,2,1,0")
     v.set_defaults(fn=cmd_viewer)
-    d = sub.add_parser("daemon", help="decide who gets which card (may be restarted at any time)")
+    d = ap.daemon = sub.add_parser("daemon", help="decide who gets which card (may be restarted at any time)")
     d.add_argument("--socket", default=DEFAULT_SOCKET)
     d.add_argument("--keeper-socket", default="/run/hotdesk/keeper.sock")
     d.add_argument("--viewer-socket", default="/run/hotdesk/viewer.sock")
@@ -350,6 +512,12 @@ def main() -> None:
                    help="a job is not shown the cards while fewer are free than it needs: a program known to use cards "
                         "waits at its runtime start until there are enough, a program not seen before for this many "
                         "seconds at most, one known to only ask about the cards never (0: nobody waits at the start)")
+    d.add_argument("--cards-word", action="append", metavar="NAME",
+                   help="another option of your programs that says how many cards they use, like --tensor-parallel-size (repeatable; without the dashes: num-gpus)")
+    d.add_argument("--memory-word", action="append", metavar="NAME",
+                   help="another option that says which share of a card's memory they take (0 ... 1), like --gpu-memory-utilization (repeatable)")
+    d.add_argument("--server-mem-pct", type=float, default=90.0,
+                   help="the share of a card's memory taken for a command that says over how many cards it spreads a model and nothing about memory")
     d.add_argument("--reserve-cards", default="", metavar="N[,N...]",
                    help="positions of cards that are given to nobody (e.g. a card with memory errors): never handed out, "
                         "last in every job's card order; containers still see them")
@@ -385,7 +553,11 @@ def main() -> None:
     for x in (q, b):
         x.add_argument("--from", dest="since", default="", help="from this point in time on: 14:05, 14:05:30, 2026-01-31 14:05, or seconds since 1970")
         x.add_argument("--to", default="", help="until this point in time (default: now)")
-    a = ap.parse_args()
+    return ap
+
+
+def main() -> None:
+    a = parser().parse_args()
     a.fn(a)
 
 

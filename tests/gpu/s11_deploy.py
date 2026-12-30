@@ -15,6 +15,7 @@ happens when its parts are restarted or the whole thing is removed.
   G  "way two" of the README: started on the host with `sudo bin/hotdesk up`, stopped with Ctrl-C
   H  the example systemd unit (deploy/hotdesk.service), installed for the test only
 """
+import json
 import os
 import subprocess
 import sys
@@ -33,9 +34,10 @@ time.sleep(1.0)
 sh(["sudo", "-n", "rm", "-f", "/run/hotdesk/seccomp.json", "/run/hotdesk/status.json"])
 NAME = PREFIX + "hotdesk"
 r = sh(["bash", os.path.join(HD, "deploy", "hotdesk-container.sh"), "--", "--no-spread", "--stuck-s", "8", "--calm-after-s", "2"],
-       env=dict(os.environ, HOTDESK_IMAGE=IMAGE, HOTDESK_NAME=NAME), timeout=120)
+       env=dict(os.environ, HOTDESK_IMAGE=IMAGE, HOTDESK_NAME=NAME, HOTDESK_DOCKER_ARGS="--ulimit core=1 --label hd.test=yes"), timeout=120)
 up = b.wait_for(lambda: os.path.exists("/run/hotdesk/status.json") and os.path.exists("/run/hotdesk/seccomp.json"), 30)
-b.check("按 README 起一个容器，HotDesk 就绪", r.returncode == 0 and up, (r.stdout + r.stderr).strip()[-300:])
+lab = sh(["docker", "inspect", "-f", "{{index .Config.Labels \"hd.test\"}} {{json .HostConfig.Ulimits}}", NAME]).stdout.strip()
+b.check("按 README 起一个容器，HotDesk 就绪；另外给它的 docker 参数都带上了", r.returncode == 0 and up and lab.startswith("yes") and '"core"' in lab, (r.stdout + r.stderr).strip()[-300:] + " " + lab)
 b.profile = "/run/hotdesk/seccomp.json"
 b.events = "/run/hotdesk/events.jsonl"
 
@@ -118,6 +120,31 @@ b.check("F. HotDesk 自己在容器里：卡死的任务照样能从卡上拿下
 b.check("F. 有任务在算的时候，没在用卡的容器只能用一部分 CPU，算完又都能用", fewer and b.wait_for(lambda: ncpu(c3) == before, 15, 0.5), f"{before} 个 → {during} 个 → {ncpu(c3)} 个")
 b.referee_stop()
 b.check_exclusive(expect_overlap=(("X", "Y"),), lingering=("X",))
+
+# ... and its options can be changed while a job computes
+K = b.add("K", "hip", c2, seconds=30.0, device=0)
+h = b.start([K])
+b.wait_for(lambda: 0 < ncpu(c3) < before, 40, 0.5)
+usual, old = ncpu(c3), inside("daemon")
+t = time.time()
+r = hd("set", "--", "--background-cpus", "4")
+four, took, new, shown = b.wait_for(lambda: ncpu(c3) == 4, 10, 0.2), time.time() - t, inside("daemon"), hd("set").stdout.strip()
+wrong, broken = hd("set", "--", "--background-cpus", "many"), hd("set", "--", "--harness", "(")
+same = inside("daemon") == new
+# options no daemon comes up with, asked for by somebody who is gone already
+subprocess.run(["sudo", "-n", "tee", "/run/hotdesk/options.new.json"], input=json.dumps({"id": "by-hand", "options": ["--no-such-option"]}), text=True, capture_output=True)
+said = lambda: json.loads(sh(["sudo", "-n", "cat", "/run/hotdesk/options.json"]).stdout or "{}")      # noqa: E731
+back = b.wait_for(lambda: said().get("answered") == "by-hand" and said().get("ok") is False and len(inside("daemon")) == 1, 30, 0.2)
+still = b.wait_for(lambda: ncpu(c3) == 4, 10, 0.2)
+reset = hd("set", "--reset")
+again = b.wait_for(lambda: ncpu(c3) == usual, 10, 0.2)
+b.wait(h, 120)
+b.check_results([K])
+b.check("F. 不停 HotDesk 就换参数（hotdesk set）：只换掉决策进程，正在算的任务照常、照样受保护，别的容器几秒内只剩新给的那几个 CPU",
+        r.returncode == 0 and four and len(new) == 1 and new != old and "--background-cpus=4" in shown and K.rc == 0, f"{usual} 个 → 4 个，{took:.1f} 秒；{r.stdout.strip()[-120:]} {r.stderr.strip()[-200:]}")
+b.check("F. 写错的参数：说得出错在哪，决策进程没动；起不来的参数，发命令的人又走了：自己换回原来的那些；--reset 回到起的时候给的", wrong.returncode != 0 and "background-cpus" in wrong.stderr
+        and broken.returncode != 0 and "nothing has been changed" in broken.stderr and same and back and still and reset.returncode == 0 and again,
+        f"{wrong.stderr.strip()[-110:]} / {broken.stderr.strip()[-110:]} / 没动 {same}，换回 {back}，照样 4 个 {still}，回到起的时候给的 {again}")
 
 # D
 old = inside("viewer")

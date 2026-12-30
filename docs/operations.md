@@ -205,7 +205,8 @@ After the `keeper` is ended, `docker exec` into a managed container is refused f
 fraction of a second until the new keeper is up: do it when nobody issues commands. After
 changing the code, end the three
 processes one after another - `daemon`, `viewer`, `keeper` (e.g. `sudo pkill -f 'hotdesk daemon'`) -
-waiting each time for `up` to print that it `is up` again; they come back with the new code.
+waiting each time for `up` to print that it `is up` again; they come back with the new code. `up` itself
+keeps the old one until all of HotDesk is started again: `hotdesk set` needs an `up` that knows it, and says so.
 
 ## Removing it
 

@@ -393,6 +393,19 @@ def memory_said(argv: list) -> float | None:
     return SERVER_SHARE if out is None and _number_after(argv, _SAYS["tp"]) else out
 
 
+def also_says(cards=(), share=(), server_share: float | None = None) -> None:
+    """More names of options that say how many cards a command uses, or which share of a card's memory it takes, and the share of
+    one that only says over how many cards it spreads a model: from the machine's owner, whose programs may call it something else."""
+    global _SAYS_PROCESSES, _SAYS_SHARE, SERVER_SHARE
+
+    def ways(names) -> tuple:                         # "num-gpus": --num-gpus and --num_gpus; "-g": just that
+        return tuple(y for x in names for y in ([x] if x.startswith("-") and not x.startswith("--") else
+                                                ["--" + x.strip("-").replace("_", "-"), "--" + x.strip("-").replace("-", "_")]))
+    _SAYS_PROCESSES = tuple(dict.fromkeys(_SAYS_PROCESSES + ways(cards)))
+    _SAYS_SHARE = tuple(dict.fromkeys(_SAYS_SHARE + ways(share)))
+    SERVER_SHARE = SERVER_SHARE if server_share is None else server_share
+
+
 @dataclass
 class Job:
     """Result of recognising a process: which job, and what we know about it."""

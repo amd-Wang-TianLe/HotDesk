@@ -208,6 +208,14 @@ for argv, want in ((["python3", "/usr/local/bin/vllm", "serve", "/m", "--gpu-mem
                    (["python3", "srv.py", "--tp", "8"], 0.9), (["python3", "srv.py", "--tensor-parallel-size=2"], 0.9), (["torchrun", "--nproc-per-node", "4", "t.py"], None),
                    (["serve", "/m", "--gpu-memory-utilization", "lots"], None), (["serve", "/m", "--gpu-memory-utilization", "7"], None), (["serve", "/m", "--gpu-memory-utilization"], None), ([], None)):
     ok &= check(f"share of a card's memory a command says it takes: {' '.join(argv)[:70]!r} -> {want}", memory_said(argv) == want)
+from hotdesk import jobs as J  # noqa: E402
+theirs = ["python3", "serve.py", "--num_gpus", "6", "--vram=0.4"]
+ok &= check("an option nobody has told us about says nothing", (cards_said(theirs), memory_said(theirs)) == (None, None))
+keep = J._SAYS_PROCESSES, J._SAYS_SHARE, J.SERVER_SHARE
+J.also_says(["num-gpus", "-g"], ["--vram"], 0.8)
+ok &= check("... one the machine's owner has named does, with - or _", (cards_said(theirs), memory_said(theirs), cards_said(["x", "-g", "2"]), cards_said(["x", "--num-gpus=3"])) == (6, 0.4, 2, 3))
+ok &= check("... and what a server takes that says nothing about it", memory_said(["serve", "--tp", "2"]) == 0.8 and memory_said(["serve", "--tp", "2", "--gpu-memory-utilization", "0.5"]) == 0.5)
+J._SAYS_PROCESSES, J._SAYS_SHARE, J.SERVER_SHARE = keep
 
 # ---- which container a process is in, from the path of its cgroup ---------------------------------------------------
 from hotdesk.jobs import container_of  # noqa: E402
