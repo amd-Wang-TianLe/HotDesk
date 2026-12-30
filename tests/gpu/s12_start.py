@@ -21,7 +21,7 @@ become free first. (Once a runtime has read the card list its job cannot change 
   G  a command that works in pieces: each piece is given cards anew
   T  a server never seen before that says in its command how many cards it uses: it waits for all of
      them, longer than a program we know nothing about, and gets them at once; a short job uses a
-     card that has become free meanwhile
+     card that has become free meanwhile. The same while a process HotDesk does not manage is on one of the cards
 """
 import json
 import os
@@ -338,6 +338,28 @@ b.check("T. 最后一张卡一空出来，8 张一次拿够，之后没有再等
         and len(took) == 8 and took[0] > last_end - 0.5 and took[-1] - took[0] < 3.0 and later < 0.05,
         f"最后一个单卡任务算完 {took[0] - last_end:.1f} 秒后拿到第一张，8 张前后 {took[-1] - took[0]:.2f} 秒，拿到第一张以后最多等过 {later:.2f} 秒；exit {T.rc}" if took else f"exit {T.rc} {T.err[-200:]}")
 b.check("T. 它在等的时候，先空出来的卡没有闲着：后来的短任务先用一下，不耽误它", bool(TS.result) and end_of(TS) < last_end, f"短任务在最后一张卡空出来之前 {last_end - end_of(TS):.1f} 秒就算完了")
+
+# ... and the same while somebody HotDesk does not manage is on one of the eight cards: that card comes back, the server waits for it
+t_o = time.time()
+plain = b.container("nx", gated=False)
+OUT = b.add("OUT", "py", plain, seconds=16.0)
+h0 = b.start([OUT])
+outside = lambda full: [e["t"] for e in b.events_list() if e["ev"] == "external" and e["t"] >= t_o and bool(e["cards"]) == full]      # noqa: E731
+b.wait_for(lambda: outside(True), 30, 0.1)
+T2 = b.add("T2", "dist", c3, iters=3000, argv=["python3", "/hd/tests/progs/py_dist.py", "--label", "T2", "--tensor-parallel-size", "8", "--iters", "3000"])
+T2.nproc = 8
+h = b.start([T2])
+b.wait(h0 + h, 200)
+b.check_results([OUT])
+ev = [e for e in b.events_list() if e["t"] >= t_o]
+sw2 = [e for e in ev if e["ev"] == "start_wait" and "--label T2 " in e.get("label", "")]
+took2 = sorted(e["t"] for e in ev if e["ev"] == "card_taken" and e["job"] in {x["job"] for x in sw2})
+left = (outside(False) or [0.0])[-1]
+b.check("T. 有一张卡被不归它管的进程用着时来的 8 卡服务：等那张卡空出来，8 张一起拿，等的时候一张也不占（曾经先拿 7 张、占着干等）",
+        bool(outside(True)) and left > 0 and len(sw2) == 1 and sw2[0]["needs"] == 8 and sw2[0]["free"] == 7 and len(took2) == 8 and took2[0] >= left - 0.05 and took2[-1] - took2[0] < 3.0
+        and T2.rc == 0 and all(p.get("checksum") == py_dist.reference(8, 1 << 22, 3000) for p in T2.parts.values()),
+        f"来的时候 {sw2[0]['free']} 张空着，要 {sw2[0]['needs']} 张；外面的走了 {took2[0] - left:.2f} 秒后拿到第一张，8 张前后 {took2[-1] - took2[0]:.2f} 秒；exit {T2.rc}" if sw2 and took2 else f"{sw2[:1]} {len(took2)} exit {T2.rc} {T2.err[-200:]}")
+b.lap()
 
 # ---- E. every card held by a job that does nothing: the waiting job borrows one ----------------------------------
 its2 = b.iters_for("hip", 2.0)

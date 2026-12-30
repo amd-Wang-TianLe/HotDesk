@@ -276,8 +276,17 @@ check("a card used from outside is taken to be used as long again as it has been
 for i, c in enumerate((1, 2, 3)):
     p.request(J, 40 + i, c, 80.0, others=2)
 p.poll(82.0)
-check("a job that needs that card as well has none of the others, and they are used meanwhile by those who are done soon",
+check("a job that needs that card as well has none of the others, and they are used meanwhile: by one that is done soon",
       not p.jobs[J].cards and p.request(M, 50, 1, 83.0) is True, str(p.snapshot(83.0)["jobs"]))
+check("... and by one that is not", p.request(N, 51, 2, 84.0) is True, str(p.snapshot(84.0)["jobs"]))
+p.set_external(set(), 90.0)
+p.leave(M, 50, None, 91.0)
+LL = ("c", "longer")
+p.usual = lambda k: 2000.0 if k == LL else use(k)
+check("the card is free again: the older job is next for all of them, one that would take longer than the one that is still on them waits",
+      p.request(LL, 52, 1, 92.0) is False and not p.jobs[J].cards, str(p.snapshot(92.0)["jobs"]))
+p.leave(N, 51, None, 95.0)
+check("... and has them when the last one is free", sorted(x[2] for x in p.poll(96.0) if x[0] == J) == [1, 2, 3])
 
 # ---- a further process of a job whose work is off its card ---------------------------------------------------------------
 p = Policy([1, 2])

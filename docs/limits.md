@@ -39,7 +39,8 @@ processes in the container, changed files and program output are identical. The 
 - *Programs that HotDesk does not manage* - containers started without its profile, processes on the host - cannot be kept
   from a card. A card one of them is on is not given to anybody any more, about a tenth of a second after it has created
   its first queue there (a second when it only has memory there). A managed job that comes for the card before that gets
-  it, and one that is on it already stays: then both compute, and both are slower. `hotdesk cards` shows such a program
+  it, and one that is on it already stays: then both compute, and both are slower. A job that needs more cards than are left waits
+  until that one is free as well, and holds none of the others meanwhile. `hotdesk cards` shows such a program
   afterwards as "outside".
 - Not tested: rootless Docker; machines whose cards are split into compute partitions (CPX) -
   there the "wait until the memory is back" step is skipped automatically.

@@ -350,7 +350,7 @@ check("cards that were not taken under an order are not that order's doing", d.k
 d = daemon()
 d.view.call = lambda msg: {}
 d.kinds = {"python3 /x/test.py": [1, 1]}
-d.policy.external = {107}                                 # what --reserve-cards 7 does
+d.policy.external = d.reserved = {107}                    # what --reserve-cards 7 does
 check("a reserved card: seven cards to give, it is not free for anybody and comes last in every card order",
       d.usable_cards() == 7 and 7 not in d.free_cards(("x",), time.monotonic()) and d.pick_order(("x",))[-1] == 7)
 occupy(d, "busy", range(7))
@@ -679,9 +679,44 @@ check("--start-wait-s 0: nobody waits at the start (as before this rule)", not s
 d = daemon()
 d.kinds["python3 /x/test.py"] = [1]
 d.policy.set_external([100, 101])
+d.reserved = {100, 101}
 occupy(d, "long", [2, 3, 4, 5, 6, 7])
 check("a job that wants more cards than the machine can give at once is not kept at the start",
       not start(d, 410, procs=8)[0] and start(d, 420, procs=4)[0])
+
+# ---- somebody HotDesk does not manage is on one of the cards: that is a card that comes back ----------------------------
+d = daemon()
+d.kinds.update({"python3 /x/eight.py": [8], "python3 /x/short.py": [1], "python3 /x/long.py": [1]})
+d.usual.update({("c1c1c1c1c1c1", "python3 /x/short.py --run 450"): 5.0, ("c1c1c1c1c1c1", "python3 /x/long.py --run 460"): 500.0, ("c1c1c1c1c1c1", "python3 /x/long.py --run 470"): 900.0})
+d.policy.set_external([103], time.monotonic() - 20.0)      # (it has been there for 20 s: as long again, for all we know)
+held, _ = start(d, 440, "python3 /x/eight.py", procs=8)
+check("a job of eight cards waits for all of them, it does not go with the seven others", held and not d.went and events(d, "start_wait")[-1]["needs"] == 8
+      and events(d, "start_wait")[-1]["free"] == 7, str(events(d, "start_wait")))
+poll(d, 30.0)
+check("... for as long as that takes: it is known to use cards", len(d.starts) == 1 and not d.went)
+check("the others are used meanwhile, by a short job and by a long one: nobody knows when the last one comes back, it may be days",
+      not start(d, 450, "python3 /x/short.py")[0] and not start(d, 460, "python3 /x/long.py")[0])
+d.policy.set_external([], time.monotonic())
+check("whoever was there has gone: now it is the next one, and a later long one waits", start(d, 470, "python3 /x/long.py")[0] and 440 not in d.went)
+d.orders.pop(("c1", "s", 450))
+d.orders.pop(("c1", "s", 460))
+poll(d)
+check("... until it has all eight, at once", 440 in d.went and d.orders[("c1", "s", 440)]["k"] == 8, str((d.went, d.orders.keys())))
+
+d = daemon()
+d.kinds["python3 /x/some.py"] = [8]                        # this program took eight cards the last time, with other arguments
+d.policy.set_external([103], time.monotonic() - 9.0)
+held, _ = start(d, 480, "python3 /x/some.py")
+poll(d, 1.0)
+check("eight is a guess, from another command of the same program: it waits for a card somebody outside is on, but not for days", held and d.starts[0]["k"] == 8 and d.starts[0]["guess"] is not None)
+d.policy.set_external([], time.monotonic())
+occupy(d, "long", [0])
+poll(d, 2.0)
+check("... that one is free again, one of ours is on another: as long as it takes, as before", d.starts[0]["guess"] is None and d.starts[0]["k"] == 8)
+d.policy.set_external([103], time.monotonic())
+poll(d, 3.0)
+poll(d, 70.0)
+check("... somebody outside is there again: after a minute it is taken for what can be seen of it, one process", 480 in d.went, str((d.starts, d.went)))
 
 # ---- a command of several processes -------------------------------------------------------------------
 d = daemon()
@@ -1014,6 +1049,9 @@ served = types.SimpleNamespace(key=("c", "s", 900), container="c" * 12, sig="pyt
                                chain=[(902, 9020), (901, 9010), (900, 9000)])
 check("a worker that says nothing itself: what the server above it was told counts", d.said_cards(served, 902) == 8, str(d.said_cards(served, 902)))
 check("... so a server never seen before is expected to take eight cards", d.expected_cards(served, 902) == (8, "as it says itself"), str(d.expected_cards(served, 902)))
+d.policy.set_external({103}, time.monotonic())
+check("... also while somebody outside is on one of them (in service such a server was let go with the seven others, and waited on them)", d.expected_cards(served, 902) == (8, "as it says itself"))
+d.policy.set_external(set(), time.monotonic())
 check("... it says so, nobody has seen it: it waits for them ten times as long as a program that says nothing", d.known_as(served, 902) == "says"
       and d.known_as(served) == "unknown" and d.start_cap(served, "says") == 600.0 and d.start_cap(served, "unknown") == 60.0)
 d.policy.request(("c", "s", 1), 1, 100, time.monotonic())
@@ -1129,7 +1167,7 @@ occupy(d, "thief", [order[2]])                             # one of them is take
 check("... one of them has been taken since: none of its processes gets a card before all of them can",
       not come(d, 3600, order[0]) and not come(d, 3601, order[1]) and not d.policy.jobs[("c1", "s", 3600)].cards)
 
-d = daemon()
+d = daemon(wait=0.0)                                       # (it does not wait at its start, or it has waited there long enough)
 d.policy.set_external({107}, 1.0)                          # somebody outside is on the last card
 start(d, 3700, "python3 /x/eight.py", procs=8)
 order = d.orders[("c1", "s", 3700)]["order"]

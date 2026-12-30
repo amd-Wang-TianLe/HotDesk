@@ -156,6 +156,8 @@ class Member:
 
 
 class Daemon:
+    reserved = frozenset()                            # cards that are given to nobody (see __init__)
+
     stopping = False                                  # told to end: the loop leaves at its next round
 
     def __init__(self, cfg: Config):
@@ -1075,6 +1077,12 @@ class Daemon:
         return self.cfg.start_wait_s * (START_SAYS if what == "says" and not mine else 1)
 
     def usable_cards(self) -> int:
+        """The most cards a job can ever have here: all but the reserved ones. A card somebody outside is on will be free again: a job
+        that needs it waits for it, and holds none of the others meanwhile."""
+        return len(self.cards) - len(self.reserved)
+
+    def not_outside(self) -> int:
+        """How many cards there are that nobody outside uses at present (nor reserved ones)."""
         return len(self.cards) - len(self.policy.external)
 
     def free_cards(self, key: tuple, now: float) -> list:
@@ -1105,8 +1113,9 @@ class Daemon:
         its cards if nobody new takes any, how many cards are free by then), or None."""
         typical = self.typical()
         for s in self.starts:
-            if s["what"] not in ("real", "says") or not s["pids"] or now - s["t0"] < self.cfg.start_age_s or s["k"] > self.usable_cards():
-                continue
+            if s["what"] not in ("real", "says") or not s["pids"] or now - s["t0"] < self.cfg.start_age_s or s["k"] > self.not_outside():
+                continue                                # (nobody knows when a card that is used from outside comes back: whoever waits for
+                                                        # one keeps nobody else waiting)
             rank, kept = self.ranks(s["key"], now)
             f, whose, latest = [], [], {}
             for i, c in enumerate(self.cards):
@@ -1251,7 +1260,7 @@ class Daemon:
         self.starts.append({"key": job.key, "k": k, "t0": now, "calls": [(fd, n, pid)], "pids": {pid: True}, "what": what,
                             "cap": now + self.start_cap(job, what) if what != "real" else None,
                             # a number taken from a program that does not always use as many: not for longer than this
-                            "guess": now + self.cfg.start_wait_s if how.endswith("(it varies)") else None})
+                            "guess": now + self.cfg.start_wait_s if how.endswith("(it varies)") else None, "loose": how == "as its program last time"})
         self.event("start_wait", job=job.key, needs=k, free=free, program=self.names_of(job)["program"], seen=what,
                    behind=[head[0]["key"]] if head is not None else None, agent=self.jobagent.get(job.key), label=job.label[:160],
                    how=how, procs=self.counted, sig=job.sig[:200])
@@ -1292,6 +1301,8 @@ class Daemon:
                 continue
             # (No call at this instant, but its process lives: a signal interrupted the call and it is made again in
             #  a moment - a program with a 20 ms timer does that all the time. The job keeps its turn all the same.)
+            if s.get("loose") and (s["guess"] is None) == (s["k"] > self.not_outside()):      # as many as another command of this program took - and
+                s["guess"] = now + self.cfg.start_wait_s if s["guess"] is None else None      # somebody outside, for days maybe, is on one of them
             if s["guess"] is not None and now >= s["guess"]:
                 s["k"], s["guess"] = 1, None            # (back to what can be seen: its processes that wait here)
             k = s["k"] = max(s["k"], len(s["pids"]))

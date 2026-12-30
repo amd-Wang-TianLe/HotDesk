@@ -172,9 +172,10 @@ class Policy:
 
     def may_slip(self, j: PJob, older: PJob, now: float) -> bool:
         """May job ``j`` use a free card that ``older`` waits for together with others? Yes if ``j`` is expected to be done
-        before the last of those others is free: ``older`` cannot use the card before that anyway."""
+        before the last of those others is free: ``older`` cannot use the card before that anyway. And yes when somebody outside
+        is on one of the others: nobody knows for how long, it may be days."""
         want = self.together(older)
-        return len(want) > 1 and not self.gathering(older, now) and self.done_before(j.key, want, older.key, now)
+        return len(want) > 1 and not self.gathering(older, now) and (bool(want & self.external) or self.done_before(j.key, want, older.key, now))
 
     def is_due(self, key, card, now: float) -> bool:
         """A stuck job is to get this card back for another chance, all its cards at once. Does ``key`` have to leave it alone?
