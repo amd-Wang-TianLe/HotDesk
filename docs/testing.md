@@ -94,6 +94,11 @@ moment in which it killed the viewer, see [limits](limits.md), when it says that
 "no ROCm-capable device is detected" as well now. The check of the step time in s16 failed once while containers that HotDesk does not
 manage compiled on the same machine; `hotdesk quiet` named them.
 
+On 2026-12-31 the whole suite ran on another kind of machine as well, with the version that gives the others a quarter of the CPUs on AMD
+processors: two AMD processors of 96 cores each, Linux 6.9 built without `CONFIG_PROC_CHILDREN`, driver 6.16, Docker 27.5. All 998 checks
+of the 20 scenarios passed (s18 ran 9 more small jobs, each of them a check; that host has no `strace`, so the four checks in s06 and
+s10 that need it are left out).
+
 Totals on these two machines (the version of 2026-12-18): 526 checks on MI308X, 525 on MI300X,
 nothing failed; the version of 2026-12-20: 613 checks on a further MI300X machine, the one of
 2026-12-21: 627 there, see below. The two
@@ -342,7 +347,11 @@ kind. The P90 of the first token said 17 ms, but among 143 requests that is one 
 program of eight processes that communicate was ready after 20.0 s (18.9 to 21.6) with HotDesk and after 18.3 s (17.6 to 18.4) without it,
 three runs each, in turns.
 
-*Everything at once next to that server.* It holds 178 of the 191 GB of each card and answered one request a minute, 7 times alone and 6
+*Another server on another machine*: SGLang on eight cards next to two AMD processors (Linux 6.9, driver 6.16). An hour of the same
+conversations four times - with HotDesk, without, without, with it: 13.64, 13.60, 13.60 and 13.60 ms per step. The same 256 requests compared
+one by one: -0.04 % [-0.17, +0.06] per token, and the first token 0.2 ms [-0.2, +0.6] later. The two runs without it differ by 0.15 % per token.
+
+*Everything at once next to the first of these servers.* It holds 178 of the 191 GB of each card and answered one request a minute, 7 times alone and 6
 times with everything beside it: 183 one-card jobs that used its cards in the pauses, four containers that compiled at full load all the time, one job
 that was stuck. 5.43 ms per step alone, 5.41 beside all that: nothing that shows in so few answers (in turns it is about 1 %, see above; with 12 CPUs
 for the compilers it was +2.1 % here). (By itself this server has a slower rhythm now and then, 7.8 ms per step; the quick steps are compared.) The first
