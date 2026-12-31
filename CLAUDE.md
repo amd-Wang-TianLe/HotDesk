@@ -378,6 +378,9 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
     there the clock is down already, and the same 28 seemed to cost 1 %. And at several starts of the server: where the kernel puts its threads
     changes from start to start, and 12 CPUs, 0.5 % at the first one, were 2.8 % at another - after that default had been released. The same
     limits cost the compilers about half as much time again, which is why short tests do not trigger them.
+    - All that on Intel processors. On a machine with AMD ones (two of 96 cores) 384 compilers cost a server 7.7 % and nothing when they had a quarter of the
+      CPUs; on a whole socket the median step was as long, but every tenth 19 % longer: look at more than the median. So the default asks whose
+      processors these are (`maker`). A number that was measured on one machine is a number for machines like it.
     - What counts is the time with kernels running, not the time a job has the card (loading would count): busy units whenever we look, or
       a thousand launches since the last look. A job that hands its card one short kernel after the other has none there at most looks,
       and is the one that needs its CPUs most: with the units alone `s16_quiet` found nobody confined for it.
@@ -468,6 +471,8 @@ A change to `daemon.py`, `policy.py`, `viewer.py`, `viewfs.py` or `keeper.py` is
   (`Bench.beside`), in turns, not one block after the other.
 - `docker rm -f` / `docker stop` of a container with Docker's default AppArmor profile can take 10 s: its processes, and the
   job on the card, live that long. Count from the end of the process, not from the command.
+- A control can be wrong on another machine: 96 compile processes did not slow the program of `s16_quiet` at all where there are 192 cores, so its check that
+  the rule helps proved nothing. It takes as many as there are CPUs then.
 - Machines differ in how much the same program varies from run to run (within 1.5 % on the MI308X
   machine, up to 3.2 % on the MI300X one). A check of the form "as fast as alone" must compare with
   several runs alone (`s08_timing` does three), not with one run and a fixed percentage.

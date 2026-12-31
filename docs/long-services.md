@@ -11,7 +11,7 @@ it takes work off a card for a while, or keeps containers to some of the CPUs. I
 | what the job does | what HotDesk does |
 |---|---|
 | wants 8 cards while the machine is busy | It waits, holding nothing, and gets all of them at once |
-| computes | Nobody else computes on its cards. Once it has computed for a minute, containers that are not using a card share a thirtieth of the CPUs while it computes |
+| computes | Nobody else computes on its cards. Once it has computed for a minute, containers that are not using a card share a thirtieth of the CPUs (a quarter on AMD processors) while it computes |
 | has had nothing to do for 30 s | Its cards are lent to waiting jobs that fit into the memory it leaves free |
 | gets work again | It goes first: the borrower's work is taken off the card within about 10 ms, and goes on when the service is quiet again |
 | is stuck: its kernels wait for something that never comes | After 60 s, if somebody waits for its cards, its work is taken off them, and put back when nobody needs them |
@@ -66,7 +66,7 @@ the caches it needs for that, and the clock: the more cores of a socket are awak
 them run. Measured with an 8-card model server at 5.5 ms per step while others compiled: 5 % slower
 next to 16 busy cores, 15 % next to 64, more than twice as slow next to 128.
 
-HotDesk therefore keeps the managed containers that are not using a card to a thirtieth of the CPUs
+HotDesk therefore keeps the managed containers that are not using a card to a thirtieth of the CPUs - a quarter on AMD processors, see below -
 (`--background-cpus`), on the socket with fewer computing cards, and - on Intel processors that can
 do it (resctrl) - to the smallest share of cache and memory bandwidth, for as long as a job computes
 that has computed for a minute already (`--calm-after-s`). The same server was then 0.6 to 1.5 % slower (8 of
@@ -78,6 +78,11 @@ than on an empty machine. Fewer CPUs do not help: with 2 of them it was
 better than that stop compiling while you time (`docker pause` your own containers), and keep the server's processes where they are
 (`taskset`, `--cpuset-cpus`): when the kernel moved the one that hands out its steps to the other socket, with nobody compiling, a step
 took 1.8 % longer.
+
+Those numbers are from a machine with Intel processors. On one with AMD processors (two of 96 cores each) the clock hardly matters and there is more
+memory bandwidth: next to a server on eight cards 384 compilers cost 7.7 % per step when nobody kept them back, and nothing that could be
+measured when they had 12, 48 or 96 of the 384 CPUs; on 192, a whole socket, every tenth step took 19 % longer. So the others get a quarter
+there, and compile 29 times as much as on 12.
 
 What HotDesk cannot keep in check is everything it does not manage: other containers, sessions
 and services of the host. It writes down what they used while a job computed. On the host:
@@ -128,8 +133,8 @@ changing; a server with nothing to do has nothing on its cards. Neither is taken
 
 ## What the others notice
 
-- Compiling next to a service that computes nearly stops: together the others have a thirtieth of the CPUs and the smallest share of
-  the memory bandwidth. Four containers with 28 compilers each finished 20 to 27 units a minute, with all 224 CPUs 1,284 (and slowed the
+- Compiling next to a service that computes nearly stops on a machine with Intel processors: together the others have a thirtieth of the CPUs
+  and the smallest share of the memory bandwidth. (On AMD processors, with a quarter of the CPUs, about a quarter as much is compiled as without the rule.) Four containers with 28 compilers each finished 20 to 27 units a minute, with all 224 CPUs 1,284 (and slowed the
   service by 45 %, not by 1.5). A short command in one of them took 0.3 s instead of 0.1, starting Python 0.8 s.
   When the service pauses for 2 s they have all of them again, and a container that comes for a card itself
   has them at once. On the few CPUs that are left a container without any job for a card comes last (`cpu.weight`), so that a

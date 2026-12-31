@@ -5,7 +5,8 @@ while a job computes that has done so for a while already, and writes down who e
 of the default minute.)
 
   A  one job computes for a minute; four containers compile and pause in turns. Its step time while they compile against
-     the pauses around: with HotDesk's rule, and as a control with the rule switched off (--background-cpus 0)
+     the pauses around: with HotDesk's rule, and as a control with the rule switched off (--background-cpus 0). A machine on which
+     they do not disturb it at all gets as many compilers as it has CPUs, for both
   B  the containers may use all CPUs again when the job has gone; a CPU binding a program had made itself is as before; a
      confined container that gets a job onto a card itself has all CPUs at once
   C  somebody HotDesk does not manage uses 24 cores for a while: `hotdesk quiet` says who, how many, from when to when
@@ -44,8 +45,8 @@ def evs(kind):
     return [e for e in b.events_list() if e["ev"] == kind]
 
 
-def part_a(tag, *gate):
-    """Returns (ratio of the step time while the others compile to the pauses, per turn), and how many CPUs they had."""
+def part_a(tag, jobs, *gate):
+    """``jobs`` compilers at a time in each of the four containers. Returns (ratio of the step time while the others compile to the pauses, per turn), and how many CPUs they had."""
     b.gate_start(*gate)
     job = b.container("a" + tag, extra=b.beside(0))           # (on the card's socket: which one the kernel picks is another 4 %)
     others = [b.container(f"m{tag}{i}") for i in range(4)]
@@ -56,7 +57,7 @@ def part_a(tag, *gate):
     time.sleep(9.0)
     turns, seen = [], []
     for n in range(TURNS):
-        load = [b.add(f"L{tag}{n}{i}", "load", c, iters=0, argv=["python3", "/hd/tests/progs/compile_load.py", "--label", f"L{tag}{n}{i}", "--jobs", str(max(8, ALL // 16)),
+        load = [b.add(f"L{tag}{n}{i}", "load", c, iters=0, argv=["python3", "/hd/tests/progs/compile_load.py", "--label", f"L{tag}{n}{i}", "--jobs", str(jobs),
                                                                "--seconds", str(ON)]) for i, c in enumerate(others)]
         t = time.time()
         hl = b.start(load)
@@ -73,16 +74,22 @@ def part_a(tag, *gate):
     return S, ratio, seen, others, job
 
 
-S0, free, seen0, _o, _j = part_a("0", "--background-cpus", "0")
+jobs, tag = max(8, ALL // 16), "0"
+S0, free, seen0, _o, _j = part_a(tag, jobs, "--background-cpus", "0")
 b.cleanup()
-S1, kept, seen1, others, job = part_a("1", *CALM)
+if free and st.median(free) < 1.02:                         # this machine has room for so many beside the program: as many as it has CPUs, then
+    print(f"  （一共 {4 * jobs} 个编译进程没有拖慢它：{[round((x - 1) * 100, 1) for x in free]}%；换成一共 {ALL} 个再比）", flush=True)
+    jobs, tag = ALL // 4, "2"
+    S0, free, seen0, _o, _j = part_a(tag, jobs, "--background-cpus", "0")
+    b.cleanup()
+S1, kept, seen1, others, job = part_a("1", jobs, *CALM)
 pct = lambda xs: [round((x - 1) * 100, 1) for x in xs]
 m0, m1 = (st.median(free) - 1) * 100 if free else 99, (st.median(kept) - 1) * 100 if kept else 99
-b.notes["steps"] = {"without_rule_pct": pct(free), "with_rule_pct": pct(kept), "cpus_of_the_others": [seen0, seen1]}
-b.check("A. 没有这条规则时，旁边 4 个容器编译确实拖慢它（对照有效）", m0 > 2.0, f"每步慢 {m0:.1f}%（各次 {pct(free)}），那时它们能用 {max(seen0)} 个核")
+b.notes["steps"] = {"without_rule_pct": pct(free), "with_rule_pct": pct(kept), "cpus_of_the_others": [seen0, seen1], "compilers": 4 * jobs}
+b.check("A. 没有这条规则时，旁边 4 个容器编译确实拖慢它（对照有效）", m0 > 2.0, f"一共 {4 * jobs} 个编译进程，每步慢 {m0:.1f}%（各次 {pct(free)}），那时它们能用 {max(seen0)} 个核")
 b.check("A. 有这条规则时，旁边 4 个容器在编译，它每步的耗时和它们停着时相差不到 2%", abs(m1) < 2.0, f"差 {m1:+.1f}%（各次 {pct(kept)}），那时它们合起来能用 {max(seen1)} 个核")
 b.check("A. 它们没有被停住，编译照常进行：每个容器每一次都编出了东西", all((j.result or {}).get("compiled", 0) > 0 for j in b.jobs if j.label.startswith("L1")),
-        f"各次共编译 {sum((j.result or {}).get('compiled', 0) for j in b.jobs if j.label.startswith('L1'))} 个，最少的一次 {min([(j.result or {}).get('compiled', 0) for j in b.jobs if j.label.startswith('L1')] or [0])} 个（没有规则时共 {sum((j.result or {}).get('compiled', 0) for j in b.jobs if j.label.startswith('L0'))} 个）")
+        f"各次共编译 {sum((j.result or {}).get('compiled', 0) for j in b.jobs if j.label.startswith('L1'))} 个，最少的一次 {min([(j.result or {}).get('compiled', 0) for j in b.jobs if j.label.startswith('L1')] or [0])} 个（没有规则时共 {sum((j.result or {}).get('compiled', 0) for j in b.jobs if j.label.startswith('L' + tag))} 个）")
 
 # ---- B -------------------------------------------------------------------------------------------------------------------
 b.check("B. 它算完以后，别的容器又能用全部的核", b.wait_for(lambda: all(len(cpus_of(c)) == ALL for c in others), 15), str([len(cpus_of(c)) for c in others]))

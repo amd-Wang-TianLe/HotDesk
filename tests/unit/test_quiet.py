@@ -238,6 +238,13 @@ with open(d + "/odd", "wb") as g:
     g.write(b"77 (\xff\xfe) S 1")
 check("a name that is no text does not stop anything", q._read(d + "/odd").startswith("77 ("))
 
+for text, whose in (("processor\t: 0\nvendor_id\t: AuthenticAMD\nmodel\t: 17\n", "AuthenticAMD"), ("processor\t: 0\nvendor_id\t: GenuineIntel\n", "GenuineIntel"), ("processor : 0\nCPU implementer : 0x41\n", "")):
+    with open(d + "/cpuinfo", "w") as g:
+        g.write(text)
+    check(f"whose processors: {whose or 'does not say'}", q.maker(d + "/cpuinfo") == whose)
+check("how many CPUs for those who stand back: a thirtieth, on AMD processors a quarter; small machines are left alone",
+      [q.background(224, "GenuineIntel"), q.background(384, "AuthenticAMD"), q.background(384), q.background(64, "GenuineIntel"), q.background(24, "AuthenticAMD")] == [7, 96, 12, 4, 0])
+
 g = q.Ledger(100.0, noise=1.0)
 g.add(105.0, 5.0, {"make": 40.0, "sshd": 0.2})
 g.add(110.0, 5.0, {"make": 20.0, "sshd": 0.2})

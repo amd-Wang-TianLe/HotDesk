@@ -443,14 +443,25 @@ def who(d: str, proc: str = "/proc") -> tuple:
     return base, (top[0] + (f" x{top[1][1]}" if top[1][1] > 1 else "") if top[0] else "")
 
 
-def background(cpus: int) -> int:
+def maker(path: str = "/proc/cpuinfo") -> str:
+    """Whose processors these are, as the processor says it: GenuineIntel, AuthenticAMD ..."""
+    m = re.search(r"^vendor_id\s*:\s*(\S+)", _read(path), re.M)
+    return m.group(1) if m else ""
+
+
+def background(cpus: int, whose: str = "") -> int:
     """How many of a machine's CPUs the containers that have to stand back may use together (see Fence): a thirtieth. What they
     cost their neighbours most is the clock: a socket runs the slower the more of its cores are awake. Compilers on 28 of 224 CPUs,
     fourteen cores of one socket, brought the threads of an 8-card server there from 3.3 to 3.0 GHz and its steps were 4 % longer;
     on 12 CPUs 0.5 to 2.8 %, on 8 0.6 to 1.5 %: it depends on where the kernel has put the server's threads, so one start of the server says
     little (the first one measured had 0.5 % on 12). With other things running on the machine as well the clock is down already:
-    then 28 more cost 1 % only."""
-    return max(4, cpus // 30) if cpus >= 32 else 0
+    then 28 more cost 1 % only.
+
+    On AMD processors a quarter: their clock hardly depends on how many cores are awake, and there is more memory bandwidth. Next to a server
+    on eight cards of a machine with two of 96 cores each, 384 compilers made its steps 7.7 % longer; kept to 12, 48 or 96 of the 384
+    CPUs they made no difference that could be measured, on 192 (a whole socket) every tenth step was 19 % longer. On 96 they compiled
+    29 times as much as on 12."""
+    return max(4, cpus // (4 if whose == "AuthenticAMD" else 30)) if cpus >= 32 else 0
 
 
 ELSE = "commands that had ended before they could be looked at (or the kernel's own work)"

@@ -322,6 +322,17 @@ own: +1.6 % [1.1, 2.0] and +1.5 % [1.0, 1.9] with 8 CPUs at two starts of it, +2
 rounds, while not one unit was compiled in four minutes (107 with 8) and `docker exec <container> true` took a second
 (starting Python there: 4.9 s, 0.8 with 8 CPUs, 0.5 with 12). So what is left is not the number of cores that are awake.
 
+On a machine with two AMD processors of 96 cores each (384 CPUs) it is different. Next to a server on eight cards (SGLang, 12.7 ms per step), 384
+compile processes in four containers, 15 seconds each, the shares in random order, against the seconds without them (7 to 10 rounds):
+
+| the compilers have | all 384 CPUs | 12 | 48 | 96 | 192, a whole socket |
+|---|---|---|---|---|---|
+| the server's step | +7.7 % [+7.2, +8.4] | 0.0 % [-0.7, +0.6] | 0.0 % [-0.6, +0.2] | -0.1 % [-0.4, +0.4] | 0.0 % [-0.5, +0.6] |
+| one step in ten is longer than | 20.5 ms | 12.8 | 12.8 | 12.8 | 15.3 (12.8 without compilers) |
+| units compiled in the 15 s | 6,834 | 62 | 794 | 1,803 | 3,214 |
+
+A quarter is the default there.
+
 *HotDesk itself* costs that server nothing that could be measured: its three processes running or stopped (`SIGSTOP`), 15 seconds
 each in turns while the server went on answering, 19 rounds: +0.2 % [-0.6, +0.9] per step; a later version at another start of the server
 -0.4 % [-0.7, +0.3], and in the same turns +1.1 % [+0.7, +1.4] next to the compilers on 8 CPUs. Against a machine

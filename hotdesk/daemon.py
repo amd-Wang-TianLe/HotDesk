@@ -268,7 +268,7 @@ class Daemon:
         fence_file = os.path.join(cfg.state_dir, "cpus.json")
         left += quiet.restore_leftovers(fence_file)   # ... nor confined to some of the CPUs
         self.cores = quiet.topology()
-        self.n_background = quiet.background(sum(len(c) for _s, c in self.cores)) if cfg.background_cpus < 0 else cfg.background_cpus
+        self.n_background = quiet.background(sum(len(c) for _s, c in self.cores), quiet.maker()) if cfg.background_cpus < 0 else cfg.background_cpus
         self.socket_of = {c["gpu_id"]: c.get("socket", 0) for c in self.cards}
         if self.n_background > 0:
             self.fence = quiet.Fence(quiet.choose(self.cores, self.n_background), fence_file)
